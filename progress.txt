@@ -1,0 +1,17 @@
+# Ralph Progress Log
+Started: 2026-12-08
+Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
+
+## Codebase Patterns
+- Specifications live in `docs/`; `docs/architecture (1).md` has the updated MITRE ATT&CK Enterprise v19 IDs (`T1685.005`, `T1098.007`) matching `docs/detection-rules.md`.
+- Keep changes minimal and strictly aligned with `docs/` specs (`ponytail` rule).
+- Use Python >=3.11 (`uv`) for backend (`siem/`) + `pytest` for tests, and React + TypeScript (`frontend/`) for the UI.
+
+---
+## 2026-12-08 - US-001
+- Scaffolded `pyproject.toml` (FastAPI, uvicorn, pydantic, cryptography, pyotp, httpx, pytest), `docker-compose.yml` (Redpanda, OpenSearch, PostgreSQL, backend, frontend), `.gitignore`, `siem/__init__.py`, and `tests/test_smoke.py`.
+- Synced `.venv` via `uv sync` and verified `uv run pytest` passes.
+- **Learnings for future iterations:**
+  - `uv run pytest` executes inside sandbox using the already-synced `.venv` without network access.
+  - Keep `pythonpath = ["."]` in `pyproject.toml` so `siem` imports cleanly in pytest.
+---

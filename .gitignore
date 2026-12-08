@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+
+# Local runtime / DB / certs
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.crt
+*.csr
+.env
+.env.*
+data/
+
+# Graphify / OS
+.DS_Store
+Thumbs.db
