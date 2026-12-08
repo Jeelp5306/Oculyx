@@ -20,3 +20,5 @@ cd frontend; npm run build; npx tsc --noEmit
 - Keep commits atomic per Ralph story: `feat: [Story ID] - [Story Title]`.
 - Event schema (`siem/schema.py`): `NormalizedEvent` normalizes all timestamps to UTC, truncates `raw`/`process.command_line`/`message` by UTF-8 byte limits with `"truncated"` flag, flags `event_time - ingest_time > 5m` as `"clock_skew"`, and `compute_event_id` hashes canonical UTC ISO 8601 (`Z` suffix).
 - Normaliser (`siem/normaliser.py`): `normalize_batch(records, device, source_tag, ingest_time=...)` returns `(events, dead_letters)` for `linux.journald`, `linux.auditd`, and `windows.eventlog`, preserving verified `device` context, escaping `\r`/`\n` (S-05), and routing unparseable records to `dead_letters`.
+
+- Detection (`siem/detection.py`): `DetectionEngine` evaluates `R001`–`R008` (MITRE ATT&CK v19) and custom DSL rules (`replay_rule` for testing), enforces `event_id` deduplication, flags >24h `"late"` events (excluded from threshold windows), groups repeats within 1h into open alerts, escalates crown-jewel assets once (`medium -> high`, `high -> critical`), and supports `evaluate_heartbeat_silence(devices, now)` for `R008`.

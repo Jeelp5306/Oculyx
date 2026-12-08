@@ -36,3 +36,12 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - `normalize_batch(records, device, source_tag, ingest_time=...)` returns `(events, dead_letters)` cleanly for reuse in `/v1/ingest` (US-006).
   - Windows `1102` often wraps actor info under `UserData.<EventNode>.SubjectUserName`; `_lookup_userdata` checks both top-level `UserData` and 1-level nested dicts.
 ---
+
+## 2026-12-08 - US-004
+- Implemented `siem/detection.py` with `DetectionEngine`, `Rule` (`draft`/`testing`/`active`/`disabled`), `Alert` (optimistic locking `version` + immutable `history`), `DeviceContext`, `SuppressionRule` (30-day max expiry), built-in MITRE ATT&CK v19 starter rules `R001`–`R008`, `evaluate_heartbeat_silence`, and `replay_rule`.
+- Enforced `event_id` deduplication, >24h `"late"` flagging (excluded from `R002`/`R003` and custom threshold windows), 5-min `R002` sliding window + 10-min `R003` follow-on window, case-insensitive username comparisons, Windows SID-based privileged group matching (`S-1-5-32-544`, `-512`, `-519`) vs Linux (`sudo`, `wheel`, `admin`), exact `R006` encoded PowerShell regex, alert grouping within 1 hour for `new`/`acknowledged`, and single-pass crown-jewel escalation (`medium -> high`, `high -> critical`).
+- Added unit tests in `tests/test_detection.py` covering `A-01`..`A-07`, `T-07`, `T-08`, `T-09`, `T-16`, deduplication, late events, and suppressions (39 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - Apply crown-jewel escalation (`escalate_crown_jewel`) once after taking `max(baseline_severity, rule_severity)` so a `medium` rule on a crown-jewel device becomes `high` (never double-bumped to `critical`).
+  - `DetectionEngine.update_alert_status` enforces optimistic version locking (`AlertConflictError` -> 409) and required close/false_positive reasons (`AlertValidationError`), ready for `PATCH /v1/alerts/{id}` in US-008.
+---
