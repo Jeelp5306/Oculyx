@@ -15,3 +15,12 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - `uv run pytest` executes inside sandbox using the already-synced `.venv` without network access.
   - Keep `pythonpath = ["."]` in `pyproject.toml` so `siem` imports cleanly in pytest.
 ---
+
+## 2026-12-08 - US-002
+- Implemented `siem/schema.py` with `NormalizedEvent`, `DeviceInfo`, `GroupInfo`, `ProcessInfo`, `StrEnum` enums (`DeviceOS`, `Category`, `Action`, `Severity`), and `compute_event_id(device_id, source, key, event_time)`.
+- Enforced UTF-8 byte/char limits (`raw <= 65536`, `process.command_line <= 32768`, `message <= 8192`) with `"truncated"` flag and >5 min future `event_time` detection with `"clock_skew"` flag (all timestamps normalized to UTC).
+- Added unit tests in `tests/test_schema.py` (8 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - `compute_event_id` normalizes `event_time` to canonical UTC ISO 8601 with `Z` suffix so equivalent offsets/naive datetimes hash identically.
+  - `src_ip` normalizes `"-"` and blank strings to `None` and validates real IPv4/IPv6 strings via `ipaddress.ip_address`.
+---
