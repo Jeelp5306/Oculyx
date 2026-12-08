@@ -1,9 +1,15 @@
-"""Agent-facing mTLS and enrolment API (/v1/enroll, /v1/certificates/renew)."""
+"""Agent-facing mTLS, enrolment, ingest, and heartbeat API."""
 
 from __future__ import annotations
 
+import json
+import math
+import sqlite3
+import threading
+import zlib
+from collections import defaultdict, deque
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -18,18 +24,57 @@ from siem.ca import (
     InvalidCSRError,
     VerifiedClientCert,
 )
-from siem.schema import DeviceOS
-from siem.storage import Storage
+from siem.detection import Alert, DetectionEngine, DeviceContext, DeviceType
+from siem.normaliser import normalize_batch
+from siem.schema import DeviceInfo, DeviceOS
+from siem.storage import Storage, StorageUnavailableError
+
+MAX_COMPRESSED_BYTES = 5 * 1024 * 1024
+MAX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+VALID_SIEM_SOURCES = frozenset({"windows.eventlog", "linux.journald", "linux.auditd"})
 
 
 class AgentAPIError(Exception):
     """Structured API error matching docs/api.md error envelope."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe per-device sliding-window rate limiter."""
+
+    def __init__(self, max_requests: int = 1000, window_seconds: int = 60) -> None:
+        self.max_requests = max_requests
+        self.window = timedelta(seconds=window_seconds)
+        self._hits: dict[str, deque[datetime]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def check(self, key: str, now: datetime) -> int | None:
+        """Record a hit or return Retry-After seconds if limit exceeded."""
+        if self.max_requests <= 0:
+            return None
+        cutoff = now - self.window
+        with self._lock:
+            dq = self._hits[key]
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= self.max_requests:
+                retry_after = math.ceil((dq[0] + self.window - now).total_seconds())
+                return max(1, retry_after)
+            dq.append(now)
+            return None
 
 
 class EnrollRequest(BaseModel):
@@ -86,10 +131,119 @@ def require_client_cert(
         )
     try:
         return ca.verify_client_cert(raw_cert, storage, now=now)
+    except (sqlite3.Error, StorageUnavailableError) as exc:
+        raise AgentAPIError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "queue_unavailable",
+            "Storage or queue is temporarily unavailable.",
+        ) from exc
     except CertificateVerificationError as exc:
         msg = str(exc)
         code = "certificate_revoked" if "revoked" in msg else "invalid_certificate"
         raise AgentAPIError(status.HTTP_401_UNAUTHORIZED, code, msg) from exc
+
+
+async def _read_json_array_body(request: Request) -> list[Any]:
+    """Read request body within 5MB compressed / 20MB uncompressed limits and parse a JSON array."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_len = int(content_length)
+        except ValueError as exc:
+            raise AgentAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_request", "Invalid Content-Length header."
+            ) from exc
+        if declared_len > MAX_COMPRESSED_BYTES:
+            raise AgentAPIError(
+                status.HTTP_413_CONTENT_TOO_LARGE,
+                "payload_too_large",
+                "Compressed payload exceeds 5 MB limit.",
+            )
+
+    encoding = request.headers.get("content-encoding", "").strip().lower()
+    if encoding not in {"", "identity", "gzip"}:
+        raise AgentAPIError(
+            status.HTTP_400_BAD_REQUEST,
+            "invalid_request",
+            f"Unsupported Content-Encoding: {encoding}.",
+        )
+    is_gzip = encoding == "gzip"
+    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS) if is_gzip else None
+
+    compressed_total = 0
+    uncompressed_total = 0
+    chunks: list[bytes] = []
+
+    try:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            compressed_total += len(chunk)
+            if compressed_total > MAX_COMPRESSED_BYTES:
+                raise AgentAPIError(
+                    status.HTTP_413_CONTENT_TOO_LARGE,
+                    "payload_too_large",
+                    "Compressed payload exceeds 5 MB limit.",
+                )
+            if decomp is not None:
+                buf = chunk
+                while buf:
+                    out = decomp.decompress(
+                        buf, max_length=(MAX_UNCOMPRESSED_BYTES - uncompressed_total) + 1
+                    )
+                    uncompressed_total += len(out)
+                    if uncompressed_total > MAX_UNCOMPRESSED_BYTES:
+                        raise AgentAPIError(
+                            status.HTTP_413_CONTENT_TOO_LARGE,
+                            "payload_too_large",
+                            "Uncompressed payload exceeds 20 MB limit.",
+                        )
+                    if out:
+                        chunks.append(out)
+                    buf = decomp.unconsumed_tail
+            else:
+                uncompressed_total += len(chunk)
+                if uncompressed_total > MAX_UNCOMPRESSED_BYTES:
+                    raise AgentAPIError(
+                        status.HTTP_413_CONTENT_TOO_LARGE,
+                        "payload_too_large",
+                        "Payload exceeds 20 MB limit.",
+                    )
+                chunks.append(chunk)
+
+        if decomp is not None:
+            if not decomp.eof:
+                raise AgentAPIError(
+                    status.HTTP_400_BAD_REQUEST, "invalid_request", "Truncated or invalid gzip payload."
+                )
+            tail = decomp.flush()
+            if tail:
+                uncompressed_total += len(tail)
+                if uncompressed_total > MAX_UNCOMPRESSED_BYTES:
+                    raise AgentAPIError(
+                        status.HTTP_413_CONTENT_TOO_LARGE,
+                        "payload_too_large",
+                        "Uncompressed payload exceeds 20 MB limit.",
+                    )
+                chunks.append(tail)
+    except zlib.error as exc:
+        raise AgentAPIError(
+            status.HTTP_400_BAD_REQUEST, "invalid_request", "Invalid gzip payload."
+        ) from exc
+
+    try:
+        text = b"".join(chunks).decode("utf-8")
+        parsed = json.loads(text)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AgentAPIError(
+            status.HTTP_400_BAD_REQUEST, "invalid_request", "Request body must be valid UTF-8 JSON."
+        ) from exc
+
+    if not isinstance(parsed, list):
+        raise AgentAPIError(
+            status.HTTP_400_BAD_REQUEST, "invalid_request", "Request body must be a JSON array."
+        )
+    return parsed
 
 
 def create_agent_router(
@@ -97,10 +251,36 @@ def create_agent_router(
     ca: InternalCA,
     *,
     clock: Callable[[], datetime] | None = None,
+    engine: DetectionEngine | None = None,
+    rate_limit_max_requests: int = 1000,
+    rate_limit_window_seconds: int = 60,
 ) -> APIRouter:
     """Build the /v1 agent API router."""
     router = APIRouter(prefix="/v1", tags=["agent"])
     get_now = clock or (lambda: datetime.now(timezone.utc))
+    limiter = SlidingWindowRateLimiter(rate_limit_max_requests, rate_limit_window_seconds)
+
+    manage_engine = engine is None
+    if engine is None:
+        active_engine = DetectionEngine(rules=storage.list_rules())
+        active_engine.load_state(
+            alerts=storage.list_alerts(),
+            seen_event_ids=storage.list_event_ids(),
+        )
+    else:
+        active_engine = engine
+    synced_rules_version = storage.rules_version
+    engine_lock = threading.Lock()
+
+    def _enforce_rate_limit(device_id: str, now: datetime) -> None:
+        retry_after = limiter.check(device_id, now)
+        if retry_after is not None:
+            raise AgentAPIError(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Rate limit exceeded for device.",
+                headers={"Retry-After": str(retry_after)},
+            )
 
     @router.post("/enroll", response_model=EnrollResponse, status_code=status.HTTP_201_CREATED)
     def enroll_device(body: EnrollRequest) -> EnrollResponse:
@@ -173,6 +353,110 @@ def create_agent_router(
             expires_at=issued.expires_at,
         )
 
+    @router.post("/ingest", status_code=status.HTTP_202_ACCEPTED)
+    async def ingest_events(request: Request) -> dict[str, int]:
+        nonlocal synced_rules_version
+        now = get_now()
+        verified = require_client_cert(request, storage, ca, now=now)
+        _enforce_rate_limit(verified.device_id, now)
+
+        source_tag = request.headers.get("x-siem-source", "").strip()
+        if source_tag not in VALID_SIEM_SOURCES:
+            raise AgentAPIError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_source",
+                "Missing or unsupported X-SIEM-Source header.",
+            )
+
+        records = await _read_json_array_body(request)
+
+        dev_rec = verified.device
+        device_info = DeviceInfo(
+            id=dev_rec["id"],
+            hostname=dev_rec["hostname"],
+            os=DeviceOS(dev_rec["os"]),
+        )
+        device_ctx = DeviceContext(
+            id=dev_rec["id"],
+            hostname=dev_rec["hostname"],
+            os=DeviceOS(dev_rec["os"]),
+            device_type=DeviceType(dev_rec.get("device_type", "server")),
+            is_crown_jewel=bool(dev_rec.get("is_crown_jewel", False)),
+            last_seen=dev_rec.get("last_seen"),
+            status="revoked" if dev_rec.get("revoked") else "online",
+        )
+
+        events, dead_letters = normalize_batch(records, device_info, source_tag, ingest_time=now)
+
+        with engine_lock:
+            if manage_engine:
+                try:
+                    current_ver = storage.rules_version
+                    if current_ver != synced_rules_version:
+                        active_engine.sync_rules(storage.list_rules())
+                        synced_rules_version = current_ver
+                except (sqlite3.Error, StorageUnavailableError) as exc:
+                    raise AgentAPIError(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "queue_unavailable",
+                        "Storage or queue is temporarily unavailable.",
+                    ) from exc
+
+            new_event_ids = [
+                ev.event_id for ev in events if not active_engine.has_seen_event(ev.event_id)
+            ]
+            results = active_engine.process_batch(
+                events, device_contexts={device_info.id: device_ctx}
+            )
+            alerts_by_id: dict[str, Alert] = {}
+            for res in results:
+                for alert in res.alerts:
+                    alerts_by_id[alert.alert_id] = alert
+
+            try:
+                storage.persist_ingest_batch(
+                    events=events,
+                    alerts=list(alerts_by_id.values()),
+                    dead_letters=dead_letters,
+                    received_at=now,
+                )
+            except (sqlite3.Error, StorageUnavailableError) as exc:
+                active_engine.discard_seen_event_ids(new_event_ids)
+                raise AgentAPIError(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "queue_unavailable",
+                    "Storage or queue is temporarily unavailable.",
+                ) from exc
+
+        return {"accepted": len(events)}
+
+    @router.post("/heartbeat", status_code=status.HTTP_202_ACCEPTED)
+    async def heartbeat(request: Request) -> dict[str, str]:
+        now = get_now()
+        verified = require_client_cert(request, storage, ca, now=now)
+        _enforce_rate_limit(verified.device_id, now)
+
+        items = await _read_json_array_body(request)
+        agent_version: str | None = None
+        for item in items:
+            if isinstance(item, dict):
+                ver = item.get("agent_version")
+                if isinstance(ver, str) and ver.strip():
+                    agent_version = ver.strip()[:64]
+
+        try:
+            storage.update_device_heartbeat(
+                verified.device_id, agent_version=agent_version, now=now
+            )
+        except (sqlite3.Error, StorageUnavailableError) as exc:
+            raise AgentAPIError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "queue_unavailable",
+                "Storage or queue is temporarily unavailable.",
+            ) from exc
+
+        return {"status": "ok"}
+
     return router
 
 
@@ -181,6 +465,9 @@ def create_agent_app(
     ca: InternalCA | None = None,
     *,
     clock: Callable[[], datetime] | None = None,
+    engine: DetectionEngine | None = None,
+    rate_limit_max_requests: int = 1000,
+    rate_limit_window_seconds: int = 60,
 ) -> FastAPI:
     """Create the FastAPI application for the agent ingest/enrolment surface."""
     store = storage or Storage()
@@ -194,6 +481,7 @@ def create_agent_app(
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_payload(exc.code, exc.message, _request_id(request)),
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -205,5 +493,14 @@ def create_agent_app(
             content=_error_payload("invalid_request", str(exc.errors()), _request_id(request)),
         )
 
-    app.include_router(create_agent_router(store, authority, clock=clock))
+    app.include_router(
+        create_agent_router(
+            store,
+            authority,
+            clock=clock,
+            engine=engine,
+            rate_limit_max_requests=rate_limit_max_requests,
+            rate_limit_window_seconds=rate_limit_window_seconds,
+        )
+    )
     return app

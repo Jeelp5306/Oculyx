@@ -661,6 +661,35 @@ class DetectionEngine:
             self._compiled_custom[rule.id] = _compile_condition(rule.condition)
         self._rules[rule.id] = rule
 
+    def sync_rules(self, rules: Iterable[Rule]) -> None:
+        """Replace rule definitions from persistent storage while keeping runtime state."""
+        self._rules.clear()
+        self._compiled_custom.clear()
+        for rule in rules:
+            self.upsert_rule(rule)
+
+    def load_state(
+        self,
+        *,
+        alerts: Iterable[Alert] = (),
+        seen_event_ids: Iterable[str] = (),
+    ) -> None:
+        """Hydrate seen event IDs and existing alerts from persistent storage."""
+        self._seen_event_ids.update(seen_event_ids)
+        for alert in alerts:
+            self._alerts[alert.alert_id] = alert
+            key = (alert.rule_id, alert.group_key)
+            prev_id = self._latest_alert_by_key.get(key)
+            prev = self._alerts.get(prev_id) if prev_id else None
+            if prev is None or alert.last_seen >= prev.last_seen:
+                self._latest_alert_by_key[key] = alert.alert_id
+
+    def has_seen_event(self, event_id: str) -> bool:
+        return event_id in self._seen_event_ids
+
+    def discard_seen_event_ids(self, event_ids: Iterable[str]) -> None:
+        self._seen_event_ids.difference_update(event_ids)
+
     def get_alert(self, alert_id: str) -> Alert | None:
         return self._alerts.get(alert_id)
 

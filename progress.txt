@@ -55,3 +55,32 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - X.509 `not_valid_before`/`not_valid_after` truncate microseconds to 1-second ASN.1 precision; return `cert.not_valid_after_utc` as `expires_at` so API responses match the signed certificate exactly.
   - `require_client_cert` in `siem/agent_api.py` is ready for reuse on `POST /v1/ingest` and `POST /v1/heartbeat` in US-006.
 ---
+
+## 2026-12-08 - US-006
+- Extended `siem/detection.py` (`sync_rules`, `load_state`, `has_seen_event`, `discard_seen_event_ids`) and `siem/storage.py` (`StorageUnavailableError`, `rules_version`, `list_event_ids`, `list_events`, atomic `persist_ingest_batch`) so the ingest pipeline persists deduplicated events, alerts, custom/built-in rules, and dead letters in a single transaction.
+- Implemented `POST /v1/ingest` and `POST /v1/heartbeat` in `siem/agent_api.py`:
+  - Enforces non-revoked mTLS client cert (`401`) and binds `DeviceInfo`/`DeviceContext` strictly from verified cert + storage (`S-03`).
+  - Enforces per-device sliding-window rate limits (`429` + `Retry-After`) and storage/queue unavailability handling (`503`).
+  - Enforces 5 MB compressed / 20 MB uncompressed limits (`413`) using streaming `zlib.decompressobj(16 + zlib.MAX_WBITS)` with `max_length` bounding (`S-04` zip-bomb safe), validates `X-SIEM-Source` + JSON array (`400`), routes bad records to `dead_letters` (`T-06`), and returns `202 {"accepted": N}` only after storage confirms the write.
+- Added `tests/test_ingest.py` covering auth/revocation, `S-03`, `S-04`, `400` validation, `T-05` deduplication + custom rules, `T-06` DLQ, `429` rate limit, `503` storage errors, and `/v1/heartbeat` (51 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - Using `zlib.decompressobj.decompress(buf, max_length=(limit - total) + 1)` with an `unconsumed_tail` loop bounds memory to 20 MB even on extreme gzip bombs.
+  - Roll back newly recorded `event_id`s from `DetectionEngine._seen_event_ids` if `persist_ingest_batch` raises `503` so subsequent agent retries are not falsely deduplicated.
+---
+# Ralph Progress Log
+Started: 2026-12-08
+Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
+
+## Codebase Patterns
+- Specifications live in `docs/`; `docs/architecture (1).md` has the updated MITRE ATT&CK Enterprise v19 IDs (`T1685.005`, `T1098.007`) matching `docs/detection-rules.md`.
+- Keep changes minimal and strictly aligned with `docs/` specs (`ponytail` rule).
+- Use Python >=3.11 (`uv`) for backend (`siem/`) + `pytest` for tests, and React + TypeScript (`frontend/`) for the UI.
+
+---
+## 2026-12-08 - US-001
+- Scaffolded `pyproject.toml` (FastAPI, uvicorn, pydantic, cryptography, pyotp, httpx, pytest), `docker-compose.yml` (Redpanda, OpenSearch, PostgreSQL, backend, frontend), `.gitignore`, `siem/__init__.py`, and `tests/test_smoke.py`.
+- Synced `.venv` via `uv sync` and verified `uv run pytest` passes.
+- **Learnings for future iterations:**
+  - `uv run pytest` executes inside sandbox using the already-synced `.venv` without network access.
+  - Keep `pythonpath = ["."]` in `pyproject.toml` so `siem` imports cleanly in pytest.
+---

@@ -8,12 +8,18 @@ import os
 import secrets
 import sqlite3
 import threading
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from siem.detection import Alert, AlertHistoryEntry, AlertStatus, DeviceType, Rule, RuleStatus, builtin_rules
+from siem.normaliser import DeadLetterRecord
 from siem.schema import DeviceOS, NormalizedEvent, Severity, _format_utc_iso, _normalize_utc
+
+
+class StorageUnavailableError(RuntimeError):
+    """Raised when the backing store or ingest queue cannot accept writes."""
 
 _SENSITIVE_DETAIL_KEYS = frozenset(
     {
@@ -185,9 +191,15 @@ class Storage:
         if raw_path != ":memory:" and not raw_path.startswith("file:"):
             Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._rules_version = 0
         self._conn = sqlite3.connect(raw_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+
+    @property
+    def rules_version(self) -> int:
+        with self._lock:
+            return self._rules_version
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -464,35 +476,39 @@ class Storage:
 
     # --- Events ---
 
+    def _insert_event_locked(self, event: NormalizedEvent) -> bool:
+        cur = self._conn.execute(
+            """
+            INSERT OR IGNORE INTO events (
+                event_id, event_time, ingest_time, device_id, os, severity,
+                user, src_ip, event_code, source, category, action, message, event_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                event.event_id,
+                _format_utc_iso(event.event_time),
+                _format_utc_iso(event.ingest_time),
+                event.device.id,
+                str(event.device.os),
+                str(event.severity),
+                event.user,
+                event.src_ip,
+                event.event_code,
+                event.source,
+                str(event.category),
+                str(event.action),
+                event.message,
+                event.model_dump_json(),
+            ),
+        )
+        return cur.rowcount == 1
+
     def insert_event(self, event: NormalizedEvent) -> bool:
         """Insert a normalized event; return False if event_id already exists (dedup)."""
         with self._lock:
-            cur = self._conn.execute(
-                """
-                INSERT OR IGNORE INTO events (
-                    event_id, event_time, ingest_time, device_id, os, severity,
-                    user, src_ip, event_code, source, category, action, message, event_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    event.event_id,
-                    _format_utc_iso(event.event_time),
-                    _format_utc_iso(event.ingest_time),
-                    event.device.id,
-                    str(event.device.os),
-                    str(event.severity),
-                    event.user,
-                    event.src_ip,
-                    event.event_code,
-                    event.source,
-                    str(event.category),
-                    str(event.action),
-                    event.message,
-                    event.model_dump_json(),
-                ),
-            )
+            inserted = self._insert_event_locked(event)
             self._conn.commit()
-            return cur.rowcount == 1
+            return inserted
 
     def get_event(self, event_id: str) -> NormalizedEvent | None:
         with self._lock:
@@ -503,55 +519,76 @@ class Storage:
             return None
         return NormalizedEvent.model_validate_json(row["event_json"])
 
+    def list_event_ids(self) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute("SELECT event_id FROM events").fetchall()
+        return [r["event_id"] for r in rows]
+
+    def list_events(self, *, device_id: str | None = None, limit: int = 100) -> list[NormalizedEvent]:
+        with self._lock:
+            if device_id is not None:
+                rows = self._conn.execute(
+                    "SELECT event_json FROM events WHERE device_id = ? ORDER BY event_time DESC LIMIT ?",
+                    (device_id, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT event_json FROM events ORDER BY event_time DESC LIMIT ?", (limit,)
+                ).fetchall()
+        return [NormalizedEvent.model_validate_json(r["event_json"]) for r in rows]
+
     # --- Alerts ---
+
+    def _upsert_alert_locked(self, alert: Alert) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO alerts (
+                id, rule_id, title, severity, status, device_id, group_key, user,
+                count, first_seen, last_seen, assignee, version,
+                history_json, attack_ids_json, event_ids_json,
+                device_hostname, device_os, target_user, reason, notify
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                severity = excluded.severity,
+                status = excluded.status,
+                count = excluded.count,
+                first_seen = excluded.first_seen,
+                last_seen = excluded.last_seen,
+                assignee = excluded.assignee,
+                version = excluded.version,
+                history_json = excluded.history_json,
+                event_ids_json = excluded.event_ids_json,
+                reason = excluded.reason,
+                notify = excluded.notify
+            """,
+            (
+                alert.alert_id,
+                alert.rule_id,
+                alert.rule_title,
+                str(alert.severity),
+                str(alert.status),
+                alert.device_id,
+                alert.group_key,
+                alert.user,
+                alert.count,
+                _format_utc_iso(alert.first_seen),
+                _format_utc_iso(alert.last_seen),
+                alert.assignee,
+                alert.version,
+                json.dumps([h.model_dump(mode="json") for h in alert.history]),
+                json.dumps(alert.attack_ids),
+                json.dumps(alert.event_ids),
+                alert.device_hostname,
+                str(alert.device_os),
+                alert.target_user,
+                alert.reason,
+                1 if alert.notify else 0,
+            ),
+        )
 
     def upsert_alert(self, alert: Alert) -> None:
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO alerts (
-                    id, rule_id, title, severity, status, device_id, group_key, user,
-                    count, first_seen, last_seen, assignee, version,
-                    history_json, attack_ids_json, event_ids_json,
-                    device_hostname, device_os, target_user, reason, notify
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    severity = excluded.severity,
-                    status = excluded.status,
-                    count = excluded.count,
-                    first_seen = excluded.first_seen,
-                    last_seen = excluded.last_seen,
-                    assignee = excluded.assignee,
-                    version = excluded.version,
-                    history_json = excluded.history_json,
-                    event_ids_json = excluded.event_ids_json,
-                    reason = excluded.reason,
-                    notify = excluded.notify
-                """,
-                (
-                    alert.alert_id,
-                    alert.rule_id,
-                    alert.rule_title,
-                    str(alert.severity),
-                    str(alert.status),
-                    alert.device_id,
-                    alert.group_key,
-                    alert.user,
-                    alert.count,
-                    _format_utc_iso(alert.first_seen),
-                    _format_utc_iso(alert.last_seen),
-                    alert.assignee,
-                    alert.version,
-                    json.dumps([h.model_dump(mode="json") for h in alert.history]),
-                    json.dumps(alert.attack_ids),
-                    json.dumps(alert.event_ids),
-                    alert.device_hostname,
-                    str(alert.device_os),
-                    alert.target_user,
-                    alert.reason,
-                    1 if alert.notify else 0,
-                ),
-            )
+            self._upsert_alert_locked(alert)
             self._conn.commit()
 
     def get_alert(self, alert_id: str) -> Alert | None:
@@ -634,6 +671,7 @@ class Storage:
                     ts_iso,
                 ),
             )
+            self._rules_version += 1
             self._conn.commit()
 
     # --- Append-only audit logs ---
@@ -693,6 +731,24 @@ class Storage:
 
     # --- Dead-letter queue ---
 
+    def _insert_dead_letter_locked(
+        self,
+        *,
+        ts_iso: str,
+        device_id: str,
+        source_tag: str,
+        reason: str,
+        raw_record: str,
+    ) -> int:
+        cur = self._conn.execute(
+            """
+            INSERT INTO dead_letters (received_at, device_id, source_tag, reason, raw_record)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (ts_iso, device_id, source_tag, reason, raw_record),
+        )
+        return int(cur.lastrowid)
+
     def insert_dead_letter(
         self,
         *,
@@ -704,15 +760,55 @@ class Storage:
     ) -> int:
         ts_iso = _format_utc_iso(_utc_now(received_at))
         with self._lock:
-            cur = self._conn.execute(
-                """
-                INSERT INTO dead_letters (received_at, device_id, source_tag, reason, raw_record)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (ts_iso, device_id, source_tag, reason, raw_record),
+            row_id = self._insert_dead_letter_locked(
+                ts_iso=ts_iso,
+                device_id=device_id,
+                source_tag=source_tag,
+                reason=reason,
+                raw_record=raw_record,
             )
             self._conn.commit()
-            return int(cur.lastrowid)
+            return row_id
+
+    def persist_ingest_batch(
+        self,
+        *,
+        events: Sequence[NormalizedEvent],
+        alerts: Sequence[Alert],
+        dead_letters: Sequence[DeadLetterRecord],
+        received_at: datetime | None = None,
+    ) -> int:
+        """Atomically persist normalised events (deduped), alerts, and dead letters."""
+        ts_iso = _format_utc_iso(_utc_now(received_at))
+        inserted = 0
+        with self._lock:
+            try:
+                for event in events:
+                    if self._insert_event_locked(event):
+                        inserted += 1
+                for alert in alerts:
+                    self._upsert_alert_locked(alert)
+                for dl in dead_letters:
+                    raw_text = (
+                        dl.raw
+                        if isinstance(dl.raw, str)
+                        else json.dumps(dl.raw, separators=(",", ":"), ensure_ascii=False, default=str)
+                    )
+                    self._insert_dead_letter_locked(
+                        ts_iso=ts_iso,
+                        device_id=dl.device_id,
+                        source_tag=dl.source_tag,
+                        reason=dl.reason,
+                        raw_record=raw_text,
+                    )
+                self._conn.commit()
+            except Exception:
+                try:
+                    self._conn.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
+        return inserted
 
     def list_dead_letters(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:
