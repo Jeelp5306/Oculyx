@@ -73,7 +73,7 @@
         "Unit/integration tests cover T-01 and S-03 (device identity taken from cert, never payload); tests pass"
       ],
       "priority": 5,
-      "passes": false,
+      "passes": true,
       "notes": ""
     },
     {
