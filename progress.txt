@@ -24,3 +24,15 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - `compute_event_id` normalizes `event_time` to canonical UTC ISO 8601 with `Z` suffix so equivalent offsets/naive datetimes hash identically.
   - `src_ip` normalizes `"-"` and blank strings to `None` and validates real IPv4/IPv6 strings via `ipaddress.ip_address`.
 ---
+
+## 2026-12-08 - US-003
+- Implemented `siem/normaliser.py` with `normalize_record`, `normalize_batch`, `DeadLetterRecord`, and `NormalisationError` covering `linux.journald`, `linux.auditd`, and `windows.eventlog`.
+- Linux (`linux.journald`): extracts program strictly from journald metadata (`SYSLOG_IDENTIFIER`/`_COMM`/`program`/`source`), matches `sshd`/`sshd-session` failed/accepted logins, `useradd`, `usermod`/`gpasswd`, and maps syslog `PRIORITY` (`0-2` high, `3` medium, `4-7`/default low).
+- Linux (`linux.auditd`): parses `audit(epoch:serial)` timestamps and maps `EXECVE`/`SYSCALL(execve)` and `ADD_USER`/`USER_MGMT` while keeping `raw`, `source="auditd"`, and default `low`.
+- Windows (`windows.eventlog`): validates channel/provider + EventID together for `4624`, `4625`, `4720`, `4728`/`4732`/`4756`, `4688`, Sysmon `1`, `4698`, `7045` (`System`), and `1102` (actor from `UserData`, never `EventData`), using `EventRecordID` as `event_id` key.
+- Security: keeps `device` strictly from verified `DeviceInfo` (flagging `host_mismatch` on disagreement), escapes embedded `\r`/`\n` (S-05) so forged newlines cannot split events or match patterns, and routes malformed records to `dead_letters` (T-06).
+- Added unit tests in `tests/test_normaliser.py` (26 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - `normalize_batch(records, device, source_tag, ingest_time=...)` returns `(events, dead_letters)` cleanly for reuse in `/v1/ingest` (US-006).
+  - Windows `1102` often wraps actor info under `UserData.<EventNode>.SubjectUserName`; `_lookup_userdata` checks both top-level `UserData` and 1-level nested dicts.
+---

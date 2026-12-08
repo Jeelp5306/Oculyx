@@ -19,3 +19,4 @@ cd frontend; npm run build; npx tsc --noEmit
 - Never log passwords, session tokens, enrolment tokens, or private keys in audit logs or stdout.
 - Keep commits atomic per Ralph story: `feat: [Story ID] - [Story Title]`.
 - Event schema (`siem/schema.py`): `NormalizedEvent` normalizes all timestamps to UTC, truncates `raw`/`process.command_line`/`message` by UTF-8 byte limits with `"truncated"` flag, flags `event_time - ingest_time > 5m` as `"clock_skew"`, and `compute_event_id` hashes canonical UTC ISO 8601 (`Z` suffix).
+- Normaliser (`siem/normaliser.py`): `normalize_batch(records, device, source_tag, ingest_time=...)` returns `(events, dead_letters)` for `linux.journald`, `linux.auditd`, and `windows.eventlog`, preserving verified `device` context, escaping `\r`/`\n` (S-05), and routing unparseable records to `dead_letters`.
