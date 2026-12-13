@@ -1,0 +1,69 @@
+service:
+  flush: 5
+  storage.path: /var/lib/siem-agent/buffer
+
+pipeline:
+  inputs:
+    - name: systemd
+      tag: linux.journald
+      db: /var/lib/siem-agent/journald.db
+      read_from_tail: on
+      storage.type: filesystem
+    - name: tail
+      tag: linux.auditd
+      path: /var/log/audit/audit.log
+      db: /var/lib/siem-agent/auditd.db
+      storage.type: filesystem
+    - name: dummy
+      tag: heartbeat
+      dummy: '{"type":"heartbeat","agent_version":"1.0.0"}'
+      interval_sec: 60
+      rate: 1
+
+  outputs:
+    - name: http
+      match: linux.journald
+      host: ingest.siem.example
+      port: 443
+      uri: /v1/ingest
+      format: json
+      json_date_format: iso8601
+      compress: gzip
+      header: X-SIEM-Source linux.journald
+      tls: on
+      tls.verify: on
+      tls.verify_hostname: on
+      tls.ca_file: /etc/siem-agent/ca.crt
+      tls.crt_file: /etc/siem-agent/client.crt
+      tls.key_file: /etc/siem-agent/client.key
+      retry_limit: no_limits
+      storage.total_limit_size: 1G
+    - name: http
+      match: linux.auditd
+      host: ingest.siem.example
+      port: 443
+      uri: /v1/ingest
+      format: json
+      json_date_format: iso8601
+      compress: gzip
+      header: X-SIEM-Source linux.auditd
+      tls: on
+      tls.verify: on
+      tls.verify_hostname: on
+      tls.ca_file: /etc/siem-agent/ca.crt
+      tls.crt_file: /etc/siem-agent/client.crt
+      tls.key_file: /etc/siem-agent/client.key
+      retry_limit: no_limits
+      storage.total_limit_size: 1G
+    - name: http
+      match: heartbeat
+      host: ingest.siem.example
+      port: 443
+      uri: /v1/heartbeat
+      format: json
+      tls: on
+      tls.verify: on
+      tls.verify_hostname: on
+      tls.ca_file: /etc/siem-agent/ca.crt
+      tls.crt_file: /etc/siem-agent/client.crt
+      tls.key_file: /etc/siem-agent/client.key

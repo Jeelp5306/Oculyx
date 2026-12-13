@@ -1,0 +1,6 @@
+-w /etc/passwd -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/sudoers -p wa -k privilege
+-w /etc/sudoers.d/ -p wa -k privilege
+-w /etc/systemd/system/ -p wa -k persistence
+-w /etc/cron.d/ -p wa -k persistence

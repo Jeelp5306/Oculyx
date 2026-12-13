@@ -145,7 +145,7 @@
         "Update README.md and AGENTS.md with exact run/test commands"
       ],
       "priority": 10,
-      "passes": false,
+      "passes": true,
       "notes": ""
     }
   ]

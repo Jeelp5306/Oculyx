@@ -120,8 +120,123 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - `uv run pytest` executes inside sandbox using the already-synced `.venv` without network access.
   - Keep `pythonpath = ["."]` in `pyproject.toml` so `siem` imports cleanly in pytest.
 ---
+
+## 2026-12-08 - US-002
+- Implemented `siem/schema.py` with `NormalizedEvent`, `DeviceInfo`, `GroupInfo`, `ProcessInfo`, `StrEnum` enums (`DeviceOS`, `Category`, `Action`, `Severity`), and `compute_event_id(device_id, source, key, event_time)`.
+- Enforced UTF-8 byte/char limits (`raw <= 65536`, `process.command_line <= 32768`, `message <= 8192`) with `"truncated"` flag and >5 min future `event_time` detection with `"clock_skew"` flag (all timestamps normalized to UTC).
+- Added unit tests in `tests/test_schema.py` (8 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - `compute_event_id` normalizes `event_time` to canonical UTC ISO 8601 with `Z` suffix so equivalent offsets/naive datetimes hash identically.
+  - `src_ip` normalizes `"-"` and blank strings to `None` and validates real IPv4/IPv6 strings via `ipaddress.ip_address`.
+---
+
+## 2026-12-08 - US-003
+- Implemented `siem/normaliser.py` with `normalize_record`, `normalize_batch`, `DeadLetterRecord`, and `NormalisationError` covering `linux.journald`, `linux.auditd`, and `windows.eventlog`.
+- Linux (`linux.journald`): extracts program strictly from journald metadata (`SYSLOG_IDENTIFIER`/`_COMM`/`program`/`source`), matches `sshd`/`sshd-session` failed/accepted logins, `useradd`, `usermod`/`gpasswd`, and maps syslog `PRIORITY` (`0-2` high, `3` medium, `4-7`/default low).
+- Linux (`linux.auditd`): parses `audit(epoch:serial)` timestamps and maps `EXECVE`/`SYSCALL(execve)` and `ADD_USER`/`USER_MGMT` while keeping `raw`, `source="auditd"`, and default `low`.
+- Windows (`windows.eventlog`): validates channel/provider + EventID together for `4624`, `4625`, `4720`, `4728`/`4732`/`4756`, `4688`, Sysmon `1`, `4698`, `7045` (`System`), and `1102` (actor from `UserData`, never `EventData`), using `EventRecordID` as `event_id` key.
+- Security: keeps `device` strictly from verified `DeviceInfo` (flagging `host_mismatch` on disagreement), escapes embedded `\r`/`\n` (S-05) so forged newlines cannot split events or match patterns, and routes malformed records to `dead_letters` (T-06).
+- Added unit tests in `tests/test_normaliser.py` (26 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - `normalize_batch(records, device, source_tag, ingest_time=...)` returns `(events, dead_letters)` cleanly for reuse in `/v1/ingest` (US-006).
+  - Windows `1102` often wraps actor info under `UserData.<EventNode>.SubjectUserName`; `_lookup_userdata` checks both top-level `UserData` and 1-level nested dicts.
+---
+
+## 2026-12-08 - US-004
+- Implemented `siem/detection.py` with `DetectionEngine`, `Rule` (`draft`/`testing`/`active`/`disabled`), `Alert` (optimistic locking `version` + immutable `history`), `DeviceContext`, `SuppressionRule` (30-day max expiry), built-in MITRE ATT&CK v19 starter rules `R001`–`R008`, `evaluate_heartbeat_silence`, and `replay_rule`.
+- Enforced `event_id` deduplication, >24h `"late"` flagging (excluded from `R002`/`R003` and custom threshold windows), 5-min `R002` sliding window + 10-min `R003` follow-on window, case-insensitive username comparisons, Windows SID-based privileged group matching (`S-1-5-32-544`, `-512`, `-519`) vs Linux (`sudo`, `wheel`, `admin`), exact `R006` encoded PowerShell regex, alert grouping within 1 hour for `new`/`acknowledged`, and single-pass crown-jewel escalation (`medium -> high`, `high -> critical`).
+- Added unit tests in `tests/test_detection.py` covering `A-01`..`A-07`, `T-07`, `T-08`, `T-09`, `T-16`, deduplication, late events, and suppressions (39 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - Apply crown-jewel escalation (`escalate_crown_jewel`) once after taking `max(baseline_severity, rule_severity)` so a `medium` rule on a crown-jewel device becomes `high` (never double-bumped to `critical`).
+  - `DetectionEngine.update_alert_status` enforces optimistic version locking (`AlertConflictError` -> 409) and required close/false_positive reasons (`AlertValidationError`), ready for `PATCH /v1/alerts/{id}` in US-008.
+---
+
+## 2026-12-08 - US-005
+- Implemented `siem/storage.py` with thread-safe SQLite `Storage` (supporting `SIEM_DB_PATH` or `:memory:`) for `devices`, `enrolment_tokens` (SHA-256 `token_hash` only), `events` (`event_id` PK dedup + indexed filter columns), `alerts`, `rules` (seeded `R001`–`R008`), `users`, `sessions`, append-only `audit_logs` (with secret-key redaction), and `dead_letters`.
+- Implemented `siem/ca.py` with `InternalCA` (in-memory or `SIEM_CA_DIR` persistence), CSR signature validation, subject/SAN stripping to server-assigned `CN=<device_id>` with `clientAuth` EKU, and `verify_client_cert` (CA signature, validity window, EKU, CN extraction, active serial & revocation checks).
+- Implemented `siem/agent_api.py` with `create_agent_router` / `create_agent_app` exposing `POST /v1/enroll` (atomic single-use 1h token -> `201`, `401 invalid_token`), `POST /v1/certificates/renew` (mTLS via `X-Client-Cert` URL-encoded/base64/PEM or ASGI `client_cert` -> `200`, `401` on missing/invalid/revoked cert), and `Storage.revoke_device` preserving event/alert history.
+- Added `tests/test_ca_and_storage.py` covering `T-01`, `S-03`, CA persistence, token redaction, and invalid CSR handling (42 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - X.509 `not_valid_before`/`not_valid_after` truncate microseconds to 1-second ASN.1 precision; return `cert.not_valid_after_utc` as `expires_at` so API responses match the signed certificate exactly.
+  - `require_client_cert` in `siem/agent_api.py` is ready for reuse on `POST /v1/ingest` and `POST /v1/heartbeat` in US-006.
+---
+
+## 2026-12-08 - US-006
+- Extended `siem/detection.py` (`sync_rules`, `load_state`, `has_seen_event`, `discard_seen_event_ids`) and `siem/storage.py` (`StorageUnavailableError`, `rules_version`, `list_event_ids`, `list_events`, atomic `persist_ingest_batch`) so the ingest pipeline persists deduplicated events, alerts, custom/built-in rules, and dead letters in a single transaction.
+- Implemented `POST /v1/ingest` and `POST /v1/heartbeat` in `siem/agent_api.py`:
+  - Enforces non-revoked mTLS client cert (`401`) and binds `DeviceInfo`/`DeviceContext` strictly from verified cert + storage (`S-03`).
+  - Enforces per-device sliding-window rate limits (`429` + `Retry-After`) and storage/queue unavailability handling (`503`).
+  - Enforces 5 MB compressed / 20 MB uncompressed limits (`413`) using streaming `zlib.decompressobj(16 + zlib.MAX_WBITS)` with `max_length` bounding (`S-04` zip-bomb safe), validates `X-SIEM-Source` + JSON array (`400`), routes bad records to `dead_letters` (`T-06`), and returns `202 {"accepted": N}` only after storage confirms the write.
+- Added `tests/test_ingest.py` covering auth/revocation, `S-03`, `S-04`, `400` validation, `T-05` deduplication + custom rules, `T-06` DLQ, `429` rate limit, `503` storage errors, and `/v1/heartbeat` (51 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - Using `zlib.decompressobj.decompress(buf, max_length=(limit - total) + 1)` with an `unconsumed_tail` loop bounds memory to 20 MB even on extreme gzip bombs.
+  - Roll back newly recorded `event_id`s from `DetectionEngine._seen_event_ids` if `persist_ingest_batch` raises `503` so subsequent agent retries are not falsely deduplicated.
+---
+
+## 2026-12-13 - US-007
+- Extended `siem/storage.py` with `mfa_challenges` table, SQLite `BEFORE UPDATE` / `BEFORE DELETE` triggers enforcing append-only `audit_logs`, recursive secret redaction in `_sanitize_details`, and user/MFA-challenge/session persistence helpers.
+- Implemented `siem/auth.py` with stdlib `hashlib.scrypt` password hashing (16-byte random salt + `hmac.compare_digest`), `create_user`/`ensure_user` (`admin`, `analyst`, `auditor`, `pyotp.random_base32()`), `POST /v1/auth/login` (5-failure 15m lockout returning `429` + `Retry-After`, 5m single-use hashed MFA challenge, no session before MFA), `POST /v1/auth/mfa` (`pyotp.TOTP.verify(..., valid_window=1)`, SHA-256 hashed `siem_session` cookie with `HttpOnly`/`Secure`/`SameSite=strict`), `POST /v1/auth/logout`, `GET /v1/auth/me`, and `require_session` (30m idle / 8h max expiry, ignoring `X-Client-Cert`), `require_csrf`, and `require_roles(*roles)` logging RBAC/CSRF denials to `audit_logs`.
+- Implemented `siem/dashboard_api.py` (`create_dashboard_router`, `create_dashboard_app`) mounting auth routes, `GET /v1/health`, `GET /v1/audit` (`admin`, `auditor`), and `DELETE /v1/devices/{device_id}` (`admin` + CSRF).
+- Added `tests/test_auth.py` covering `T-13`, `T-14`, cookie flags, hashed session/challenge storage, 30m idle & 8h max expiry, 5-failure lockout, CSRF checks, and dashboard/agent surface separation (58 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - `create_dashboard_router` binds `request.state.storage` and `request.state.clock` via router-level dependency, so `require_session`, `require_csrf`, and `require_roles(...)` work both on `create_dashboard_app` and when mounted onto another `FastAPI` instance.
+  - Testing `Secure` cookies with FastAPI `TestClient` requires `TestClient(app, base_url="https://testserver")`.
+---
+# Ralph Progress Log
+Started: 2026-12-08
+Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
+
+## Codebase Patterns
+- Specifications live in `docs/`; `docs/architecture (1).md` has the updated MITRE ATT&CK Enterprise v19 IDs (`T1685.005`, `T1098.007`) matching `docs/detection-rules.md`.
+- Keep changes minimal and strictly aligned with `docs/` specs (`ponytail` rule).
+- Use Python >=3.11 (`uv`) for backend (`siem/`) + `pytest` for tests, and React + TypeScript (`frontend/`) for the UI.
+
+---
+## 2026-12-08 - US-001
+- Scaffolded `pyproject.toml` (FastAPI, uvicorn, pydantic, cryptography, pyotp, httpx, pytest), `docker-compose.yml` (Redpanda, OpenSearch, PostgreSQL, backend, frontend), `.gitignore`, `siem/__init__.py`, and `tests/test_smoke.py`.
+- Synced `.venv` via `uv sync` and verified `uv run pytest` passes.
+- **Learnings for future iterations:**
+  - `uv run pytest` executes inside sandbox using the already-synced `.venv` without network access.
+  - Keep `pythonpath = ["."]` in `pyproject.toml` so `siem` imports cleanly in pytest.
+---
+
+## 2026-12-13 - US-008
+- Extended `siem/storage.py` with `event_time_sort` (`YYYY-MM-DDTHH:MM:SS.ffffffZ` for exact microsecond ordering/keyset cursors), `raw` indexed column, `query_events` (plain-text `LIKE ... ESCAPE '\'` wildcard-escaped search + keyset cursor), `get_events_by_ids`, `count_recent_events_by_device`, `get_stats`, `query_alerts`, `update_alert` (optimistic locking + required close/FP reason + audit entry), and `compute_device_status`.
+- Extended `siem/dashboard_api.py` with `GET /v1/stats`, `GET /v1/events`, `GET /v1/events/{event_id}`, `GET /v1/alerts`, `GET /v1/alerts/{alert_id}`, `PATCH /v1/alerts/{alert_id}`, `GET /v1/devices` (with idempotent `evaluate_silent_devices` R008 check), `POST /v1/devices/tokens`, `GET /v1/rules`, `POST /v1/rules`, `PATCH /v1/rules/{rule_id}`, and `POST /v1/rules/test` (`replay_rule` without persistence).
+- Added `tests/test_dashboard_api.py` covering `T-09`, `T-10`, `T-11`, `T-12`, `T-16`, `S-02`, device token minting, and single-item detail endpoints (63 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - ISO 8601 strings without microseconds (`...00Z`) sort lexicographically *after* microsecond timestamps (`...00.500000Z`) because `Z` > `.`; storing a fixed-width `%Y-%m-%dT%H:%M:%S.%fZ` sort key (`event_time_sort`) keeps SQLite range queries and keyset cursors exact.
+  - Evaluating `R008` silent devices in `GET /v1/devices` only for devices without an existing open `R008` alert surfaces silent-device alerts for `T-12` without inflating `alert.count` on repeated polling.
+---
+# Ralph Progress Log
+Started: 2026-12-08
+Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
+
+## Codebase Patterns
+- Specifications live in `docs/`; `docs/architecture (1).md` has the updated MITRE ATT&CK Enterprise v19 IDs (`T1685.005`, `T1098.007`) matching `docs/detection-rules.md`.
+- Keep changes minimal and strictly aligned with `docs/` specs (`ponytail` rule).
+- Use Python >=3.11 (`uv`) for backend (`siem/`) + `pytest` for tests, and React + TypeScript (`frontend/`) for the UI.
+
+---
+## 2026-12-08 - US-001
+- Scaffolded `pyproject.toml` (FastAPI, uvicorn, pydantic, cryptography, pyotp, httpx, pytest), `docker-compose.yml` (Redpanda, OpenSearch, PostgreSQL, backend, frontend), `.gitignore`, `siem/__init__.py`, and `tests/test_smoke.py`.
+- Synced `.venv` via `uv sync` and verified `uv run pytest` passes.
+- **Learnings for future iterations:**
+  - `uv run pytest` executes inside sandbox using the already-synced `.venv` without network access.
+  - Keep `pythonpath = ["."]` in `pyproject.toml` so `siem` imports cleanly in pytest.
+---
 ## 2026-12-13 - US-009 (Partial: pending browser verification)
 - Built `frontend/` (Vite + React + TypeScript) implementing dark-theme design tokens, Login + TOTP MFA, Overview, Alerts + AlertDrawer, Log Explorer (plain-text rendering), Devices + Add Device token modal, Rules + replay tester, Audit Trail, and `siem/server.py` (`SIEM_COOKIE_SECURE` toggle).
 - Verified `npx tsc --noEmit`, `npm run build`, and `uv run pytest` (65 passed).
 - Live browser verification via `browser` subagent could not run because Chrome remote debugging (`DevToolsActivePort`) is not enabled on this machine; `US-009` remains `passes: false` until verified in browser.
+---
+
+## 2026-12-13 - US-010
+- Added Linux and Windows agent setups matching `docs/agent-setup.md`: `agents/linux/enroll.sh` (prompt-or-arg token, `umask 077`, RSA 3072 CSR, `/v1/enroll`), `agents/linux/siem.rules`, `agents/linux/fluent-bit.yaml`, `agents/windows/enroll.ps1` (auditpol + `ProcessCreationIncludeCmdLine_Enabled`, SYSTEM/Administrators ACL, OpenSSL or .NET RSA 3072 CSR), and `agents/windows/fluent-bit.yaml`.
+- Added `siem/adapters.py` (`OpenSearchConfig`, `OpenSearchAdapter` using `httpx` with daily `siem-events-YYYY.MM.DD` indexing by `_id=event_id`, plain-text `multi_match` DSL without `query_string`, and 180-day index retention pruning; `KafkaConfig`, `KafkaEnvelope`, `InMemoryTopicBus`; `PipelineWorker`) and wired optional `OpenSearchAdapter.from_env()` into `siem/agent_api.py` and dual-listener `siem/server.py` (`:8000` + `:8443`), defaulting to SQLite-only local/CI mode when `SIEM_OPENSEARCH_URL` is unset.
+- Added `Dockerfile` and `tests/test_e2e_v1.py` verifying dual-surface E2E enrolment/ingest/alerts/revocation/audit, `A-01`..`A-07`, `S-01`..`S-06`, and `OpenSearchAdapter`/`PipelineWorker` with `httpx.MockTransport`.
+- Updated `README.md` and `AGENTS.md`, and verified `uv run pytest -v` (69 passed) and `frontend/` `npm run build` + `npx tsc --noEmit`.
+- **Learnings for future iterations:**
+  - `R006` encoded PowerShell detection requires a >=16-char base64 payload token matching `R006_ENCODED_POWERSHELL_RE`.
+  - Use a lazy ASGI wrapper (`_LazyASGIApp`) for `siem.server:app` so importing `siem.server` in tests does not eagerly create `siem.db` on disk.
 ---

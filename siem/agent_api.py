@@ -10,7 +10,7 @@ import zlib
 from collections import defaultdict, deque
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from fastapi import APIRouter, FastAPI, Request, status
@@ -28,6 +28,9 @@ from siem.detection import Alert, DetectionEngine, DeviceContext, DeviceType
 from siem.normaliser import normalize_batch
 from siem.schema import DeviceInfo, DeviceOS
 from siem.storage import Storage, StorageUnavailableError
+
+if TYPE_CHECKING:
+    from siem.adapters import OpenSearchAdapter
 
 MAX_COMPRESSED_BYTES = 5 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
@@ -252,6 +255,7 @@ def create_agent_router(
     *,
     clock: Callable[[], datetime] | None = None,
     engine: DetectionEngine | None = None,
+    opensearch: OpenSearchAdapter | None = None,
     rate_limit_max_requests: int = 1000,
     rate_limit_window_seconds: int = 60,
 ) -> APIRouter:
@@ -420,6 +424,8 @@ def create_agent_router(
                     dead_letters=dead_letters,
                     received_at=now,
                 )
+                if opensearch is not None and events:
+                    opensearch.index_events(events)
             except (sqlite3.Error, StorageUnavailableError) as exc:
                 active_engine.discard_seen_event_ids(new_event_ids)
                 raise AgentAPIError(
@@ -466,6 +472,7 @@ def create_agent_app(
     *,
     clock: Callable[[], datetime] | None = None,
     engine: DetectionEngine | None = None,
+    opensearch: OpenSearchAdapter | None = None,
     rate_limit_max_requests: int = 1000,
     rate_limit_window_seconds: int = 60,
 ) -> FastAPI:
@@ -499,6 +506,7 @@ def create_agent_app(
             authority,
             clock=clock,
             engine=engine,
+            opensearch=opensearch,
             rate_limit_max_requests=rate_limit_max_requests,
             rate_limit_window_seconds=rate_limit_window_seconds,
         )

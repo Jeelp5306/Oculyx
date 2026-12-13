@@ -1,0 +1,49 @@
+service:
+  flush: 5
+  storage.path: C:\ProgramData\siem-agent\buffer
+
+pipeline:
+  inputs:
+    - name: winevtlog
+      tag: windows.eventlog
+      channels: Security,System,Application,Microsoft-Windows-PowerShell/Operational
+      # Add Microsoft-Windows-Sysmon/Operational to channels if Sysmon is installed.
+      db: C:\ProgramData\siem-agent\winevtlog.sqlite
+      event_data_as_map: true
+      storage.type: filesystem
+    - name: dummy
+      tag: heartbeat
+      dummy: '{"type":"heartbeat","agent_version":"1.0.0"}'
+      interval_sec: 60
+      rate: 1
+
+  outputs:
+    - name: http
+      match: windows.eventlog
+      host: ingest.siem.example
+      port: 443
+      uri: /v1/ingest
+      format: json
+      json_date_format: iso8601
+      compress: gzip
+      header: X-SIEM-Source windows.eventlog
+      tls: on
+      tls.verify: on
+      tls.verify_hostname: on
+      tls.ca_file: C:\ProgramData\siem-agent\ca.crt
+      tls.crt_file: C:\ProgramData\siem-agent\client.crt
+      tls.key_file: C:\ProgramData\siem-agent\client.key
+      retry_limit: no_limits
+      storage.total_limit_size: 1G
+    - name: http
+      match: heartbeat
+      host: ingest.siem.example
+      port: 443
+      uri: /v1/heartbeat
+      format: json
+      tls: on
+      tls.verify: on
+      tls.verify_hostname: on
+      tls.ca_file: C:\ProgramData\siem-agent\ca.crt
+      tls.crt_file: C:\ProgramData\siem-agent\client.crt
+      tls.key_file: C:\ProgramData\siem-agent\client.key
