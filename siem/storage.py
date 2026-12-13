@@ -32,8 +32,14 @@ _SENSITIVE_DETAIL_KEYS = frozenset(
         "session_id_hash",
         "private_key",
         "totp_secret",
+        "totp_code",
+        "mfa_code",
+        "otp",
+        "challenge_token",
+        "challenge_hash",
         "secret",
         "csrf_token",
+        "cookie",
     }
 )
 
@@ -47,13 +53,21 @@ def _utc_now(now: datetime | None = None) -> datetime:
     return _normalize_utc(now) if now is not None else datetime.now(timezone.utc)
 
 
+def _sanitize_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: ("[REDACTED]" if str(k).lower() in _SENSITIVE_DETAIL_KEYS else _sanitize_value(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_sanitize_value(item) for item in value]
+    return value
+
+
 def _sanitize_details(details: dict[str, Any] | None) -> dict[str, Any]:
     if not details:
         return {}
-    return {
-        k: ("[REDACTED]" if k.lower() in _SENSITIVE_DETAIL_KEYS else v)
-        for k, v in details.items()
-    }
+    return _sanitize_value(details)
 
 
 _SCHEMA_SQL = """
@@ -162,6 +176,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS mfa_challenges (
+    challenge_hash TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    role TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS audit_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp TEXT NOT NULL,
@@ -170,6 +193,18 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     target TEXT,
     details_json TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TRIGGER IF NOT EXISTS audit_logs_no_update
+BEFORE UPDATE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS audit_logs_no_delete
+BEFORE DELETE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs is append-only');
+END;
 
 CREATE TABLE IF NOT EXISTS dead_letters (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -673,6 +708,191 @@ class Storage:
             )
             self._rules_version += 1
             self._conn.commit()
+
+    # --- Users, MFA challenges, and sessions ---
+
+    def get_user(self, username: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE username = ?", (username,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        role: str,
+        totp_secret: str,
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO users (username, password_hash, role, totp_secret, failed_attempts, locked_until)
+                VALUES (?, ?, ?, ?, 0, NULL)
+                """,
+                (username, password_hash, role, totp_secret),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE username = ?", (username,)
+            ).fetchone()
+        return dict(row)
+
+    def ensure_user(
+        self,
+        username: str,
+        password_hash: str,
+        role: str,
+        totp_secret: str,
+    ) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM users WHERE username = ?", (username,)
+            ).fetchone()
+            if row is not None:
+                return dict(row)
+            return self.create_user(username, password_hash, role, totp_secret)
+
+    def record_user_login_failure(
+        self,
+        username: str,
+        *,
+        max_attempts: int = 5,
+        lockout_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> tuple[int, str | None]:
+        ts = _utc_now(now)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT failed_attempts FROM users WHERE username = ?", (username,)
+            ).fetchone()
+            if row is None:
+                return 0, None
+            attempts = int(row["failed_attempts"]) + 1
+            locked_until = (
+                _format_utc_iso(ts + timedelta(seconds=lockout_seconds))
+                if attempts >= max_attempts
+                else None
+            )
+            self._conn.execute(
+                "UPDATE users SET failed_attempts = ?, locked_until = ? WHERE username = ?",
+                (attempts, locked_until, username),
+            )
+            self._conn.commit()
+            return attempts, locked_until
+
+    def reset_user_login_failures(self, username: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE username = ?",
+                (username,),
+            )
+            self._conn.commit()
+
+    def create_mfa_challenge(
+        self,
+        challenge_hash: str,
+        username: str,
+        role: str,
+        *,
+        ttl_seconds: int = 300,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts = _utc_now(now)
+        ts_iso = _format_utc_iso(ts)
+        exp_iso = _format_utc_iso(ts + timedelta(seconds=ttl_seconds))
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO mfa_challenges (challenge_hash, username, role, created_at, expires_at, used_at)
+                VALUES (?, ?, ?, ?, ?, NULL)
+                """,
+                (challenge_hash, username, role, ts_iso, exp_iso),
+            )
+            self._conn.commit()
+        return {
+            "challenge_hash": challenge_hash,
+            "username": username,
+            "role": role,
+            "created_at": ts_iso,
+            "expires_at": exp_iso,
+            "used_at": None,
+        }
+
+    def get_mfa_challenge(self, challenge_hash: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM mfa_challenges WHERE challenge_hash = ?", (challenge_hash,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def consume_mfa_challenge(self, challenge_hash: str, *, now: datetime | None = None) -> bool:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE mfa_challenges SET used_at = ? WHERE challenge_hash = ? AND used_at IS NULL",
+                (ts_iso, challenge_hash),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
+    def create_session(
+        self,
+        session_id_hash: str,
+        username: str,
+        role: str,
+        csrf_token: str,
+        *,
+        max_seconds: int = 28800,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts = _utc_now(now)
+        ts_iso = _format_utc_iso(ts)
+        exp_iso = _format_utc_iso(ts + timedelta(seconds=max_seconds))
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sessions
+                    (session_id_hash, username, role, csrf_token, created_at, last_active_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (session_id_hash, username, role, csrf_token, ts_iso, ts_iso, exp_iso),
+            )
+            self._conn.commit()
+        return {
+            "session_id_hash": session_id_hash,
+            "username": username,
+            "role": role,
+            "csrf_token": csrf_token,
+            "created_at": ts_iso,
+            "last_active_at": ts_iso,
+            "expires_at": exp_iso,
+        }
+
+    def get_session(self, session_id_hash: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM sessions WHERE session_id_hash = ?", (session_id_hash,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def touch_session(self, session_id_hash: str, *, now: datetime | None = None) -> None:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET last_active_at = ? WHERE session_id_hash = ?",
+                (ts_iso, session_id_hash),
+            )
+            self._conn.commit()
+
+    def delete_session(self, session_id_hash: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM sessions WHERE session_id_hash = ?", (session_id_hash,)
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
 
     # --- Append-only audit logs ---
 

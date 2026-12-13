@@ -67,20 +67,13 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - Using `zlib.decompressobj.decompress(buf, max_length=(limit - total) + 1)` with an `unconsumed_tail` loop bounds memory to 20 MB even on extreme gzip bombs.
   - Roll back newly recorded `event_id`s from `DetectionEngine._seen_event_ids` if `persist_ingest_batch` raises `503` so subsequent agent retries are not falsely deduplicated.
 ---
-# Ralph Progress Log
-Started: 2026-12-08
-Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
 
-## Codebase Patterns
-- Specifications live in `docs/`; `docs/architecture (1).md` has the updated MITRE ATT&CK Enterprise v19 IDs (`T1685.005`, `T1098.007`) matching `docs/detection-rules.md`.
-- Keep changes minimal and strictly aligned with `docs/` specs (`ponytail` rule).
-- Use Python >=3.11 (`uv`) for backend (`siem/`) + `pytest` for tests, and React + TypeScript (`frontend/`) for the UI.
-
----
-## 2026-12-08 - US-001
-- Scaffolded `pyproject.toml` (FastAPI, uvicorn, pydantic, cryptography, pyotp, httpx, pytest), `docker-compose.yml` (Redpanda, OpenSearch, PostgreSQL, backend, frontend), `.gitignore`, `siem/__init__.py`, and `tests/test_smoke.py`.
-- Synced `.venv` via `uv sync` and verified `uv run pytest` passes.
+## 2026-12-13 - US-007
+- Extended `siem/storage.py` with `mfa_challenges` table, SQLite `BEFORE UPDATE` / `BEFORE DELETE` triggers enforcing append-only `audit_logs`, recursive secret redaction in `_sanitize_details`, and user/MFA-challenge/session persistence helpers.
+- Implemented `siem/auth.py` with stdlib `hashlib.scrypt` password hashing (16-byte random salt + `hmac.compare_digest`), `create_user`/`ensure_user` (`admin`, `analyst`, `auditor`, `pyotp.random_base32()`), `POST /v1/auth/login` (5-failure 15m lockout returning `429` + `Retry-After`, 5m single-use hashed MFA challenge, no session before MFA), `POST /v1/auth/mfa` (`pyotp.TOTP.verify(..., valid_window=1)`, SHA-256 hashed `siem_session` cookie with `HttpOnly`/`Secure`/`SameSite=strict`), `POST /v1/auth/logout`, `GET /v1/auth/me`, and `require_session` (30m idle / 8h max expiry, ignoring `X-Client-Cert`), `require_csrf`, and `require_roles(*roles)` logging RBAC/CSRF denials to `audit_logs`.
+- Implemented `siem/dashboard_api.py` (`create_dashboard_router`, `create_dashboard_app`) mounting auth routes, `GET /v1/health`, `GET /v1/audit` (`admin`, `auditor`), and `DELETE /v1/devices/{device_id}` (`admin` + CSRF).
+- Added `tests/test_auth.py` covering `T-13`, `T-14`, cookie flags, hashed session/challenge storage, 30m idle & 8h max expiry, 5-failure lockout, CSRF checks, and dashboard/agent surface separation (58 total tests passing via `uv run pytest -v`).
 - **Learnings for future iterations:**
-  - `uv run pytest` executes inside sandbox using the already-synced `.venv` without network access.
-  - Keep `pythonpath = ["."]` in `pyproject.toml` so `siem` imports cleanly in pytest.
+  - `create_dashboard_router` binds `request.state.storage` and `request.state.clock` via router-level dependency, so `require_session`, `require_csrf`, and `require_roles(...)` work both on `create_dashboard_app` and when mounted onto another `FastAPI` instance.
+  - Testing `Secure` cookies with FastAPI `TestClient` requires `TestClient(app, base_url="https://testserver")`.
 ---
