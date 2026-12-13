@@ -77,3 +77,29 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - `create_dashboard_router` binds `request.state.storage` and `request.state.clock` via router-level dependency, so `require_session`, `require_csrf`, and `require_roles(...)` work both on `create_dashboard_app` and when mounted onto another `FastAPI` instance.
   - Testing `Secure` cookies with FastAPI `TestClient` requires `TestClient(app, base_url="https://testserver")`.
 ---
+# Ralph Progress Log
+Started: 2026-12-08
+Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
+
+## Codebase Patterns
+- Specifications live in `docs/`; `docs/architecture (1).md` has the updated MITRE ATT&CK Enterprise v19 IDs (`T1685.005`, `T1098.007`) matching `docs/detection-rules.md`.
+- Keep changes minimal and strictly aligned with `docs/` specs (`ponytail` rule).
+- Use Python >=3.11 (`uv`) for backend (`siem/`) + `pytest` for tests, and React + TypeScript (`frontend/`) for the UI.
+
+---
+## 2026-12-08 - US-001
+- Scaffolded `pyproject.toml` (FastAPI, uvicorn, pydantic, cryptography, pyotp, httpx, pytest), `docker-compose.yml` (Redpanda, OpenSearch, PostgreSQL, backend, frontend), `.gitignore`, `siem/__init__.py`, and `tests/test_smoke.py`.
+- Synced `.venv` via `uv sync` and verified `uv run pytest` passes.
+- **Learnings for future iterations:**
+  - `uv run pytest` executes inside sandbox using the already-synced `.venv` without network access.
+  - Keep `pythonpath = ["."]` in `pyproject.toml` so `siem` imports cleanly in pytest.
+---
+
+## 2026-12-13 - US-008
+- Extended `siem/storage.py` with `event_time_sort` (`YYYY-MM-DDTHH:MM:SS.ffffffZ` for exact microsecond ordering/keyset cursors), `raw` indexed column, `query_events` (plain-text `LIKE ... ESCAPE '\'` wildcard-escaped search + keyset cursor), `get_events_by_ids`, `count_recent_events_by_device`, `get_stats`, `query_alerts`, `update_alert` (optimistic locking + required close/FP reason + audit entry), and `compute_device_status`.
+- Extended `siem/dashboard_api.py` with `GET /v1/stats`, `GET /v1/events`, `GET /v1/events/{event_id}`, `GET /v1/alerts`, `GET /v1/alerts/{alert_id}`, `PATCH /v1/alerts/{alert_id}`, `GET /v1/devices` (with idempotent `evaluate_silent_devices` R008 check), `POST /v1/devices/tokens`, `GET /v1/rules`, `POST /v1/rules`, `PATCH /v1/rules/{rule_id}`, and `POST /v1/rules/test` (`replay_rule` without persistence).
+- Added `tests/test_dashboard_api.py` covering `T-09`, `T-10`, `T-11`, `T-12`, `T-16`, `S-02`, device token minting, and single-item detail endpoints (63 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - ISO 8601 strings without microseconds (`...00Z`) sort lexicographically *after* microsecond timestamps (`...00.500000Z`) because `Z` > `.`; storing a fixed-width `%Y-%m-%dT%H:%M:%S.%fZ` sort key (`event_time_sort`) keeps SQLite range queries and keyset cursors exact.
+  - Evaluating `R008` silent devices in `GET /v1/devices` only for devices without an existing open `R008` alert surfaces silent-device alerts for `T-12` without inflating `alert.count` on repeated polling.
+---

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -13,7 +14,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from siem.detection import Alert, AlertHistoryEntry, AlertStatus, DeviceType, Rule, RuleStatus, builtin_rules
+from siem.detection import (
+    HEARTBEAT_THRESHOLDS,
+    Alert,
+    AlertConflictError,
+    AlertHistoryEntry,
+    AlertStatus,
+    AlertValidationError,
+    DeviceType,
+    Rule,
+    RuleStatus,
+    builtin_rules,
+)
 from siem.normaliser import DeadLetterRecord
 from siem.schema import DeviceOS, NormalizedEvent, Severity, _format_utc_iso, _normalize_utc
 
@@ -51,6 +63,46 @@ def hash_token(token: str) -> str:
 
 def _utc_now(now: datetime | None = None) -> datetime:
     return _normalize_utc(now) if now is not None else datetime.now(timezone.utc)
+
+
+def _sort_ts(value: datetime | str) -> str:
+    """Format a timestamp with fixed 6-digit microseconds for exact lexicographical ordering."""
+    return _normalize_utc(value).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _encode_event_cursor(event_time_sort: str, event_id: str) -> str:
+    raw = json.dumps([event_time_sort, event_id], separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_event_cursor(cursor: str) -> tuple[str, str]:
+    padded = cursor + "=" * (-len(cursor) % 4)
+    raw = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+    data = json.loads(raw)
+    if not isinstance(data, list) or len(data) != 2 or not all(isinstance(x, str) for x in data):
+        raise ValueError("invalid cursor payload")
+    return data[0], data[1]
+
+
+def compute_device_status(device: dict[str, Any], now: datetime) -> tuple[str, bool]:
+    """Return (status_label, is_silent) for a device at `now`."""
+    if device.get("revoked"):
+        return "Revoked", False
+    last_seen_raw = device.get("last_seen")
+    if not last_seen_raw:
+        return "Offline", False
+    age = now - _normalize_utc(last_seen_raw)
+    dtype = DeviceType(device.get("device_type") or DeviceType.SERVER)
+    delayed_limit = timedelta(minutes=2) if dtype == DeviceType.SERVER else timedelta(hours=1)
+    if age > HEARTBEAT_THRESHOLDS[dtype]:
+        return "Offline", True
+    if age > delayed_limit:
+        return "Delayed", False
+    return "Online", False
 
 
 def _sanitize_value(value: Any) -> Any:
@@ -98,6 +150,7 @@ CREATE TABLE IF NOT EXISTS enrolment_tokens (
 CREATE TABLE IF NOT EXISTS events (
     event_id TEXT PRIMARY KEY,
     event_time TEXT NOT NULL,
+    event_time_sort TEXT NOT NULL DEFAULT '',
     ingest_time TEXT NOT NULL,
     device_id TEXT NOT NULL,
     os TEXT NOT NULL,
@@ -109,10 +162,12 @@ CREATE TABLE IF NOT EXISTS events (
     category TEXT NOT NULL,
     action TEXT NOT NULL,
     message TEXT NOT NULL,
+    raw TEXT NOT NULL DEFAULT '',
     event_json TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_time ON events(event_time);
+CREATE INDEX IF NOT EXISTS idx_events_sort_time ON events(event_time_sort DESC, event_id DESC);
 CREATE INDEX IF NOT EXISTS idx_events_device_time ON events(device_id, event_time);
 CREATE INDEX IF NOT EXISTS idx_events_severity_time ON events(severity, event_time);
 CREATE INDEX IF NOT EXISTS idx_events_user ON events(user);
@@ -242,6 +297,18 @@ class Storage:
             if self.db_path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.executescript(_SCHEMA_SQL)
+            cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(events)").fetchall()
+            }
+            if "event_time_sort" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE events ADD COLUMN event_time_sort TEXT NOT NULL DEFAULT ''"
+                )
+            if "raw" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE events ADD COLUMN raw TEXT NOT NULL DEFAULT ''"
+                )
             now_iso = _format_utc_iso(_utc_now())
             for rule in builtin_rules():
                 self._conn.execute(
@@ -515,13 +582,14 @@ class Storage:
         cur = self._conn.execute(
             """
             INSERT OR IGNORE INTO events (
-                event_id, event_time, ingest_time, device_id, os, severity,
-                user, src_ip, event_code, source, category, action, message, event_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                event_id, event_time, event_time_sort, ingest_time, device_id, os, severity,
+                user, src_ip, event_code, source, category, action, message, raw, event_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event.event_id,
                 _format_utc_iso(event.event_time),
+                _sort_ts(event.event_time),
                 _format_utc_iso(event.ingest_time),
                 event.device.id,
                 str(event.device.os),
@@ -533,6 +601,7 @@ class Storage:
                 str(event.category),
                 str(event.action),
                 event.message,
+                event.raw,
                 event.model_dump_json(),
             ),
         )
@@ -554,6 +623,17 @@ class Storage:
             return None
         return NormalizedEvent.model_validate_json(row["event_json"])
 
+    def get_events_by_ids(self, event_ids: Sequence[str]) -> list[NormalizedEvent]:
+        if not event_ids:
+            return []
+        placeholders = ",".join("?" for _ in event_ids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT event_json FROM events WHERE event_id IN ({placeholders}) ORDER BY event_time_sort DESC, event_id DESC",
+                tuple(event_ids),
+            ).fetchall()
+        return [NormalizedEvent.model_validate_json(r["event_json"]) for r in rows]
+
     def list_event_ids(self) -> list[str]:
         with self._lock:
             rows = self._conn.execute("SELECT event_id FROM events").fetchall()
@@ -563,14 +643,240 @@ class Storage:
         with self._lock:
             if device_id is not None:
                 rows = self._conn.execute(
-                    "SELECT event_json FROM events WHERE device_id = ? ORDER BY event_time DESC LIMIT ?",
+                    "SELECT event_json FROM events WHERE device_id = ? ORDER BY event_time_sort DESC, event_id DESC LIMIT ?",
                     (device_id, limit),
                 ).fetchall()
             else:
                 rows = self._conn.execute(
-                    "SELECT event_json FROM events ORDER BY event_time DESC LIMIT ?", (limit,)
+                    "SELECT event_json FROM events ORDER BY event_time_sort DESC, event_id DESC LIMIT ?",
+                    (limit,),
                 ).fetchall()
         return [NormalizedEvent.model_validate_json(r["event_json"]) for r in rows]
+
+    def query_events(
+        self,
+        *,
+        time_from: datetime,
+        time_to: datetime,
+        severity: Severity | None = None,
+        os: DeviceOS | None = None,
+        device_id: str | None = None,
+        user: str | None = None,
+        src_ip: str | None = None,
+        event_code: str | None = None,
+        q: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> tuple[list[NormalizedEvent], str | None]:
+        """Parameterized plain-text search and keyset-paginated event query."""
+        clauses = ["event_time_sort >= ?", "event_time_sort <= ?"]
+        params: list[Any] = [_sort_ts(time_from), _sort_ts(time_to)]
+
+        if severity is not None:
+            clauses.append("severity = ?")
+            params.append(str(severity))
+        if os is not None:
+            clauses.append("os = ?")
+            params.append(str(os))
+        if device_id:
+            clauses.append("device_id = ?")
+            params.append(device_id)
+        if user:
+            clauses.append("LOWER(COALESCE(user, '')) = LOWER(?)")
+            params.append(user)
+        if src_ip:
+            clauses.append("src_ip = ?")
+            params.append(src_ip)
+        if event_code:
+            clauses.append("event_code = ?")
+            params.append(event_code)
+        if q is not None and q != "":
+            like_pat = f"%{_escape_like(q.lower())}%"
+            clauses.append(
+                "("
+                "LOWER(message) LIKE ? ESCAPE '\\' OR "
+                "LOWER(raw) LIKE ? ESCAPE '\\' OR "
+                "LOWER(COALESCE(user, '')) LIKE ? ESCAPE '\\' OR "
+                "LOWER(COALESCE(src_ip, '')) LIKE ? ESCAPE '\\' OR "
+                "LOWER(COALESCE(event_code, '')) LIKE ? ESCAPE '\\' OR "
+                "LOWER(device_id) LIKE ? ESCAPE '\\' OR "
+                "LOWER(source) LIKE ? ESCAPE '\\'"
+                ")"
+            )
+            params.extend([like_pat] * 7)
+        if cursor is not None:
+            c_time, c_id = _decode_event_cursor(cursor)
+            clauses.append("(event_time_sort < ? OR (event_time_sort = ? AND event_id < ?))")
+            params.extend([c_time, c_time, c_id])
+
+        where_sql = " AND ".join(clauses)
+        sql = (
+            f"SELECT event_time_sort, event_id, event_json FROM events "
+            f"WHERE {where_sql} "
+            f"ORDER BY event_time_sort DESC, event_id DESC LIMIT ?"
+        )
+        params.append(limit + 1)
+
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        items = [NormalizedEvent.model_validate_json(r["event_json"]) for r in page_rows]
+        next_cursor = (
+            _encode_event_cursor(page_rows[-1]["event_time_sort"], page_rows[-1]["event_id"])
+            if has_more and page_rows
+            else None
+        )
+        return items, next_cursor
+
+    def count_recent_events_by_device(
+        self, since: datetime, until: datetime
+    ) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT device_id, COUNT(*) AS cnt
+                FROM events
+                WHERE event_time_sort >= ? AND event_time_sort <= ?
+                GROUP BY device_id
+                """,
+                (_sort_ts(since), _sort_ts(until)),
+            ).fetchall()
+        return {str(r["device_id"]): int(r["cnt"]) for r in rows}
+
+    def get_stats(
+        self,
+        *,
+        time_from: datetime,
+        time_to: datetime,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Compute severity counts, stacked time buckets, top devices, device health, and latest alerts."""
+        from_ts = _sort_ts(time_from)
+        to_ts = _sort_ts(time_to)
+        check_now = _utc_now(now)
+        span_seconds = max(1.0, (_normalize_utc(time_to) - _normalize_utc(time_from)).total_seconds())
+        if span_seconds <= 7200:
+            bucket_seconds = 300
+        elif span_seconds <= 48 * 3600:
+            bucket_seconds = 3600
+        else:
+            bucket_seconds = 86400
+
+        severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        buckets: dict[str, dict[str, Any]] = {}
+        dev_events: dict[str, dict[str, int]] = {}
+
+        with self._lock:
+            ev_rows = self._conn.execute(
+                """
+                SELECT event_time, device_id, severity
+                FROM events
+                WHERE event_time_sort >= ? AND event_time_sort <= ?
+                ORDER BY event_time_sort ASC
+                """,
+                (from_ts, to_ts),
+            ).fetchall()
+            open_alert_rows = self._conn.execute(
+                """
+                SELECT * FROM alerts
+                WHERE status IN ('new', 'acknowledged')
+                ORDER BY last_seen DESC
+                """
+            ).fetchall()
+            device_rows = self._conn.execute("SELECT * FROM devices ORDER BY id ASC").fetchall()
+
+        for row in ev_rows:
+            sev = str(row["severity"])
+            if sev in severity_counts:
+                severity_counts[sev] += 1
+            dt = _normalize_utc(row["event_time"])
+            b_epoch = (int(dt.timestamp()) // bucket_seconds) * bucket_seconds
+            b_iso = _format_utc_iso(datetime.fromtimestamp(b_epoch, tz=timezone.utc))
+            if b_iso not in buckets:
+                buckets[b_iso] = {"bucket": b_iso, "critical": 0, "high": 0, "medium": 0, "low": 0}
+            if sev in buckets[b_iso]:
+                buckets[b_iso][sev] += 1
+
+            did = str(row["device_id"])
+            counts = dev_events.setdefault(
+                did, {"critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0}
+            )
+            if sev in counts:
+                counts[sev] += 1
+            counts["total"] += 1
+
+        open_alerts = [self._row_to_alert(r) for r in open_alert_rows]
+        dev_alerts: dict[str, dict[str, int]] = {}
+        for alert in open_alerts:
+            ac = dev_alerts.setdefault(
+                alert.device_id, {"critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0}
+            )
+            ac[str(alert.severity)] += 1
+            ac["total"] += 1
+
+        devices_by_id = {r["id"]: self._row_to_device(r) for r in device_rows}
+        by_status = {"Online": 0, "Delayed": 0, "Offline": 0, "Revoked": 0}
+        by_os: dict[str, dict[str, int]] = {}
+        for dev in devices_by_id.values():
+            d_status, _ = compute_device_status(dev, check_now)
+            by_status[d_status] += 1
+            os_bucket = by_os.setdefault(
+                str(dev["os"]),
+                {"total": 0, "Online": 0, "Delayed": 0, "Offline": 0, "Revoked": 0},
+            )
+            os_bucket["total"] += 1
+            os_bucket[d_status] += 1
+
+        all_device_ids = set(devices_by_id) | set(dev_events) | set(dev_alerts)
+        top_devices: list[dict[str, Any]] = []
+        for did in all_device_ids:
+            evc = dev_events.get(did, {"critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0})
+            alc = dev_alerts.get(did, {"critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0})
+            if evc["total"] == 0 and alc["total"] == 0:
+                continue
+            dev_info = devices_by_id.get(did)
+            top_devices.append(
+                {
+                    "device_id": did,
+                    "hostname": dev_info["hostname"] if dev_info else did,
+                    "os": dev_info["os"] if dev_info else "unknown",
+                    "open_alerts": alc["total"],
+                    "critical": evc["critical"],
+                    "high": evc["high"],
+                    "medium": evc["medium"],
+                    "low": evc["low"],
+                    "total_events": evc["total"],
+                    "_rank": (
+                        alc["critical"],
+                        alc["high"],
+                        alc["total"],
+                        evc["critical"],
+                        evc["high"],
+                        evc["total"],
+                    ),
+                }
+            )
+        top_devices.sort(key=lambda item: item["_rank"], reverse=True)
+        for item in top_devices:
+            item.pop("_rank", None)
+
+        latest_alerts = [
+            a.model_dump(mode="json")
+            for a in open_alerts
+            if a.severity in {Severity.CRITICAL, Severity.HIGH}
+        ][:10]
+
+        return {
+            "from": _format_utc_iso(time_from),
+            "to": _format_utc_iso(time_to),
+            "severity_counts": severity_counts,
+            "events_over_time": list(buckets.values()),
+            "top_devices": top_devices[:10],
+            "device_health": {"by_status": by_status, "by_os": by_os},
+            "latest_alerts": latest_alerts,
+        }
 
     # --- Alerts ---
 
@@ -641,6 +947,95 @@ class Storage:
             else:
                 rows = self._conn.execute("SELECT * FROM alerts ORDER BY last_seen DESC").fetchall()
         return [self._row_to_alert(r) for r in rows]
+
+    def query_alerts(
+        self,
+        *,
+        severity: Severity | None = None,
+        status: AlertStatus | None = None,
+        device_id: str | None = None,
+    ) -> tuple[list[Alert], dict[str, int]]:
+        """List filtered alerts alongside per-severity counts."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(str(status))
+        if device_id:
+            clauses.append("device_id = ?")
+            params.append(device_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM alerts {where_sql} ORDER BY last_seen DESC",
+                tuple(params),
+            ).fetchall()
+        matching = [self._row_to_alert(r) for r in rows]
+        counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        for alert in matching:
+            counts[str(alert.severity)] += 1
+        if severity is not None:
+            matching = [a for a in matching if a.severity == severity]
+        return matching, counts
+
+    def update_alert(
+        self,
+        alert_id: str,
+        *,
+        version: int,
+        status: AlertStatus | None = None,
+        assignee: str | None = None,
+        reason: str | None = None,
+        actor: str = "system",
+        now: datetime | None = None,
+    ) -> Alert | None:
+        """Optimistically update an alert, append immutable history, and write an audit entry."""
+        ts = _utc_now(now)
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone()
+            if row is None:
+                return None
+            alert = self._row_to_alert(row)
+            if alert.version != version:
+                raise AlertConflictError(
+                    f"version conflict for {alert_id}: expected {alert.version}, got {version}"
+                )
+            next_status = status or alert.status
+            clean_reason = reason.strip() if reason is not None else None
+            if next_status in {AlertStatus.CLOSED, AlertStatus.FALSE_POSITIVE} and not clean_reason:
+                raise AlertValidationError(
+                    "reason is required when closing or marking false_positive"
+                )
+            alert.status = next_status
+            if assignee is not None:
+                alert.assignee = assignee.strip() or None
+            if clean_reason is not None:
+                alert.reason = clean_reason
+            alert.version += 1
+            alert.history.append(
+                AlertHistoryEntry(
+                    timestamp=ts,
+                    actor=actor,
+                    status=alert.status,
+                    assignee=alert.assignee,
+                    reason=clean_reason,
+                )
+            )
+            self._upsert_alert_locked(alert)
+            self._append_audit_locked(
+                ts_iso=_format_utc_iso(ts),
+                actor=actor,
+                action="alert.update",
+                target=alert_id,
+                details={
+                    "version": alert.version,
+                    "status": str(alert.status),
+                    "assignee": alert.assignee,
+                    "reason": clean_reason,
+                },
+            )
+            self._conn.commit()
+            return alert
 
     @staticmethod
     def _row_to_alert(row: sqlite3.Row) -> Alert:
