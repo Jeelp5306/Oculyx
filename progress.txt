@@ -240,3 +240,15 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - Always create SQLite indexes on migrated columns (`event_time_sort`, `tenant_id`) *after* `PRAGMA table_info` + `ALTER TABLE` runs so opening pre-migration DBs succeeds cleanly.
   - Python 3.14 `ipaddress.IPv4Address.is_private` returns `True` for RFC 5737 documentation blocks (`203.0.113.0/24`, `198.51.100.0/24`, `192.0.2.0/24`); check GeoIP overrides/prefix tables *before* internal-network checks (`10/8`, `172.16/12`, `192.168/16`, loopback, ULA).
 ---
+
+## 2026-12-13 - US-012
+- Extended `siem/storage.py` with `incidents`, `incident_alerts`, `incident_entities`, and `alert_explanations` tables, `update_tenant`, `list_alerts_by_ids`, transactional incident merge/split/upsert helpers, `query_entity_records`, and explanation cache methods.
+- Created `siem/incidents.py` (`F1.1` & `F1.2`): `group_alerts_into_incidents` grouping alerts sharing entities (`host`, `device`, `user`, `ip`, `domain`, `hash`) within each tenant's `grouping_window_minutes` (default 60m) + MITRE ATT&CK tactic-chain ordering (`Initial Access -> ... -> Impact`), single-pass asset criticality severity adjustment, ordered plain-English `story_text` + structured `timeline`, `merge_incidents`/`split_incident` with audit logging, and `investigate_entity`/`get_entity_timeline` (returning summary, timeline, geo, threat intel verdict, asset info, and top peers).
+- Wired `group_alerts_into_incidents` into `/v1/ingest` (`siem/agent_api.py`) and `evaluate_silent_devices` (`siem/dashboard_api.py`).
+- Created `siem/explainer.py` (`F1.3`): `redact_text`/`redact_payload` stripping PEM private keys, Bearer/Authorization headers, password/token/api_key parameters, token shapes, emails, Aadhaar 12-digit numbers, and PANs before any external/LLM call; optional Ollama/OpenAI-compatible `SIEM_LLM_URL` call via `httpx`, deterministic template fallback, and `alert_explanations` state-keyed caching.
+- Extended `siem/dashboard_api.py` with `PATCH /v1/tenants/{id}`, `GET /v1/incidents`, `GET /v1/incidents/{id}`, `PATCH /v1/incidents/{id}`, `POST /v1/incidents/{id}/merge`, `POST /v1/incidents/{id}/split`, `GET /v1/entities/{type}/{value}`, `GET /v1/entities/{type}/{value}/timeline`, `POST /v1/alerts/{id}/explain`, and `POST /v1/incidents/{id}/explain`.
+- Added `tests/test_incidents_entities_explain.py` covering 50-alert chain grouping, ingest auto-grouping + configurable tenant window, merge/split + tenant isolation, entity investigation (`ip`, `user`, `host`, `domain`, `hash`), and redacted LLM + offline template explain + caching.
+- **Learnings for future iterations:**
+  - Computing incident severity by comparing `alert.severity` against the rule's baseline `rule.severity` prevents double-escalating alerts that `DetectionEngine` already boosted for crown-jewel/high-criticality assets.
+  - Register `/entities/{entity_type}/{value}/timeline` before `/entities/{entity_type}/{value}` in FastAPI so the `/timeline` suffix is matched unambiguously.
+---

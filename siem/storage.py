@@ -341,6 +341,45 @@ CREATE TABLE IF NOT EXISTS intel_connectors (
     updated_at TEXT NOT NULL,
     UNIQUE(tenant_id, provider)
 );
+
+CREATE TABLE IF NOT EXISTS incidents (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    title TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    story_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_tenant_status ON incidents(tenant_id, status, last_seen DESC);
+
+CREATE TABLE IF NOT EXISTS incident_alerts (
+    incident_id TEXT NOT NULL,
+    alert_id TEXT NOT NULL,
+    PRIMARY KEY(incident_id, alert_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_incident_alerts_alert ON incident_alerts(alert_id);
+
+CREATE TABLE IF NOT EXISTS incident_entities (
+    incident_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY(incident_id, type, value)
+);
+
+CREATE INDEX IF NOT EXISTS idx_incident_entities_lookup ON incident_entities(type, value);
+
+CREATE TABLE IF NOT EXISTS alert_explanations (
+    cache_key TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -597,6 +636,40 @@ class Storage:
             t["devices_count"] = dev_counts.get(tid, 0)
             items.append(t)
         return items
+
+    def update_tenant(
+        self,
+        tenant_id: str,
+        *,
+        name: str | None = None,
+        grouping_window_minutes: int | None = None,
+        retention_days: int | None = None,
+        branding: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
+            if row is None:
+                return None
+            current = self._row_to_tenant(row)
+            self._conn.execute(
+                """
+                UPDATE tenants
+                SET name = ?, grouping_window_minutes = ?, retention_days = ?, branding_json = ?
+                WHERE id = ?
+                """,
+                (
+                    name if name is not None else current["name"],
+                    int(grouping_window_minutes)
+                    if grouping_window_minutes is not None
+                    else current["grouping_window_minutes"],
+                    int(retention_days) if retention_days is not None else current["retention_days"],
+                    json.dumps(branding if branding is not None else current["branding"]),
+                    tenant_id,
+                ),
+            )
+            self._conn.commit()
+            updated = self._conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
+            return self._row_to_tenant(updated)
 
     # --- Enrolment tokens & devices ---
 
@@ -1276,6 +1349,22 @@ class Storage:
             rows = self._conn.execute(
                 f"SELECT * FROM alerts {where_sql} ORDER BY last_seen DESC", tuple(params)
             ).fetchall()
+        return [self._row_to_alert(r) for r in rows]
+
+    def list_alerts_by_ids(
+        self, alert_ids: Sequence[str], *, tenant_id: str | None = None
+    ) -> list[Alert]:
+        if not alert_ids:
+            return []
+        placeholders = ",".join("?" for _ in alert_ids)
+        sql = f"SELECT * FROM alerts WHERE id IN ({placeholders})"
+        params: list[Any] = list(alert_ids)
+        if tenant_id is not None:
+            sql += " AND tenant_id = ?"
+            params.append(tenant_id)
+        sql += " ORDER BY first_seen ASC, id ASC"
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
         return [self._row_to_alert(r) for r in rows]
 
     def query_alerts(
@@ -2417,3 +2506,455 @@ class Storage:
                 tuple(params),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # --- Incidents & Entities & Explanations (F1.1, F1.2, F1.3) ---
+
+    def _hydrate_incident_locked(self, row: sqlite3.Row) -> dict[str, Any]:
+        inc = dict(row)
+        inc_id = inc["id"]
+        a_rows = self._conn.execute(
+            "SELECT alert_id FROM incident_alerts WHERE incident_id = ? ORDER BY alert_id ASC",
+            (inc_id,),
+        ).fetchall()
+        e_rows = self._conn.execute(
+            "SELECT type, value FROM incident_entities WHERE incident_id = ? ORDER BY type ASC, value ASC",
+            (inc_id,),
+        ).fetchall()
+        inc["alert_ids"] = [str(r["alert_id"]) for r in a_rows]
+        inc["alert_count"] = len(inc["alert_ids"])
+        inc["entities"] = [{"type": str(r["type"]), "value": str(r["value"])} for r in e_rows]
+        return inc
+
+    def get_incident(
+        self, incident_id: str, *, tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM incidents WHERE id = ? AND tenant_id = ?",
+                    (incident_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM incidents WHERE id = ?", (incident_id,)
+                ).fetchone()
+            return self._hydrate_incident_locked(row) if row is not None else None
+
+    def list_incidents(
+        self,
+        *,
+        tenant_id: str | None = None,
+        status: str | None = None,
+        severity: str | None = None,
+        q: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status.strip().lower())
+        if severity:
+            clauses.append("severity = ?")
+            params.append(severity.strip().lower())
+        if q:
+            pat = f"%{_escape_like(q.lower())}%"
+            clauses.append(
+                "(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(story_text) LIKE ? ESCAPE '\\' OR LOWER(id) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pat, pat, pat])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM incidents {where_sql} ORDER BY last_seen DESC, id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+            return [self._hydrate_incident_locked(r) for r in rows]
+
+    def list_open_incidents_with_entities(self, tenant_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM incidents WHERE tenant_id = ? AND status = 'open' ORDER BY last_seen DESC",
+                (tenant_id,),
+            ).fetchall()
+            return [self._hydrate_incident_locked(r) for r in rows]
+
+    def find_incident_id_for_alert(self, alert_id: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT incident_id FROM incident_alerts WHERE alert_id = ? LIMIT 1",
+                (alert_id,),
+            ).fetchone()
+        return str(row["incident_id"]) if row is not None else None
+
+    def _write_incident_locked(
+        self,
+        record: dict[str, Any],
+        alert_ids: Sequence[str],
+        entities: Sequence[tuple[str, str]],
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO incidents
+                (id, tenant_id, title, severity, status, first_seen, last_seen, story_text, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                severity = excluded.severity,
+                status = excluded.status,
+                first_seen = excluded.first_seen,
+                last_seen = excluded.last_seen,
+                story_text = excluded.story_text,
+                updated_at = excluded.updated_at
+            """,
+            (
+                record["id"],
+                record["tenant_id"],
+                record["title"],
+                str(record["severity"]),
+                str(record.get("status") or "open"),
+                record["first_seen"],
+                record["last_seen"],
+                record["story_text"],
+                record["created_at"],
+                record["updated_at"],
+            ),
+        )
+        self._conn.execute("DELETE FROM incident_alerts WHERE incident_id = ?", (record["id"],))
+        for aid in dict.fromkeys(alert_ids):
+            self._conn.execute(
+                "INSERT OR IGNORE INTO incident_alerts (incident_id, alert_id) VALUES (?, ?)",
+                (record["id"], aid),
+            )
+        self._conn.execute("DELETE FROM incident_entities WHERE incident_id = ?", (record["id"],))
+        for etype, eval_str in dict.fromkeys((str(t), str(v)) for t, v in entities if v):
+            self._conn.execute(
+                "INSERT OR IGNORE INTO incident_entities (incident_id, type, value) VALUES (?, ?, ?)",
+                (record["id"], etype, eval_str),
+            )
+
+    def upsert_incident(
+        self,
+        record: dict[str, Any],
+        alert_ids: Sequence[str],
+        entities: Sequence[tuple[str, str]],
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._write_incident_locked(record, alert_ids, entities)
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM incidents WHERE id = ?", (record["id"],)).fetchone()
+            return self._hydrate_incident_locked(row)
+
+    def merge_incidents_tx(
+        self,
+        *,
+        target_record: dict[str, Any],
+        alert_ids: Sequence[str],
+        entities: Sequence[tuple[str, str]],
+        delete_ids: Sequence[str],
+        actor: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            for sid in delete_ids:
+                self._conn.execute("DELETE FROM incident_alerts WHERE incident_id = ?", (sid,))
+                self._conn.execute("DELETE FROM incident_entities WHERE incident_id = ?", (sid,))
+                self._conn.execute("DELETE FROM incidents WHERE id = ?", (sid,))
+            self._write_incident_locked(target_record, alert_ids, entities)
+            self._append_audit_locked(
+                ts_iso=ts_iso,
+                actor=actor,
+                action="incident.merge",
+                target=target_record["id"],
+                details={"merged_ids": list(delete_ids), "alert_count": len(set(alert_ids))},
+                tenant_id=target_record["tenant_id"],
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM incidents WHERE id = ?", (target_record["id"],)
+            ).fetchone()
+            return self._hydrate_incident_locked(row)
+
+    def split_incident_tx(
+        self,
+        *,
+        source_record: dict[str, Any],
+        source_alerts: Sequence[str],
+        source_entities: Sequence[tuple[str, str]],
+        new_record: dict[str, Any],
+        new_alerts: Sequence[str],
+        new_entities: Sequence[tuple[str, str]],
+        actor: str,
+        now: datetime | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            self._write_incident_locked(source_record, source_alerts, source_entities)
+            self._write_incident_locked(new_record, new_alerts, new_entities)
+            self._append_audit_locked(
+                ts_iso=ts_iso,
+                actor=actor,
+                action="incident.split",
+                target=source_record["id"],
+                details={"new_incident_id": new_record["id"], "moved_alerts": list(new_alerts)},
+                tenant_id=source_record["tenant_id"],
+            )
+            self._conn.commit()
+            src_row = self._conn.execute(
+                "SELECT * FROM incidents WHERE id = ?", (source_record["id"],)
+            ).fetchone()
+            new_row = self._conn.execute(
+                "SELECT * FROM incidents WHERE id = ?", (new_record["id"],)
+            ).fetchone()
+            return self._hydrate_incident_locked(src_row), self._hydrate_incident_locked(new_row)
+
+    def update_incident_status(
+        self,
+        incident_id: str,
+        *,
+        tenant_id: str | None = None,
+        status: str | None = None,
+        title: str | None = None,
+        actor: str = "system",
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM incidents WHERE id = ? AND tenant_id = ?",
+                    (incident_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM incidents WHERE id = ?", (incident_id,)
+                ).fetchone()
+            if row is None:
+                return None
+            next_status = status.strip().lower() if status else row["status"]
+            next_title = title.strip() if title else row["title"]
+            self._conn.execute(
+                "UPDATE incidents SET status = ?, title = ?, updated_at = ? WHERE id = ?",
+                (next_status, next_title, ts_iso, incident_id),
+            )
+            self._append_audit_locked(
+                ts_iso=ts_iso,
+                actor=actor,
+                action="incident.update",
+                target=incident_id,
+                details={"status": next_status, "title": next_title},
+                tenant_id=row["tenant_id"],
+            )
+            self._conn.commit()
+            updated = self._conn.execute(
+                "SELECT * FROM incidents WHERE id = ?", (incident_id,)
+            ).fetchone()
+            return self._hydrate_incident_locked(updated)
+
+    def query_entity_records(
+        self,
+        entity_type: str,
+        value: str,
+        *,
+        tenant_id: str | None = None,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        """Gather events, alerts, incidents, assets, devices, and IOCs matching an entity."""
+        etype = entity_type.strip().lower()
+        val = value.strip()
+        val_lower = val.lower()
+        ev_clauses: list[str] = []
+        ev_params: list[Any] = []
+        al_clauses: list[str] = []
+        al_params: list[Any] = []
+
+        if tenant_id is not None:
+            ev_clauses.append("tenant_id = ?")
+            ev_params.append(tenant_id)
+            al_clauses.append("tenant_id = ?")
+            al_params.append(tenant_id)
+
+        if etype == "ip":
+            pat = f"%{_escape_like(val_lower)}%"
+            ev_clauses.append("(src_ip = ? OR LOWER(raw) LIKE ? ESCAPE '\\')")
+            ev_params.extend([val, pat])
+            al_clauses.append(
+                "(LOWER(metadata_json) LIKE ? ESCAPE '\\')"
+            )
+            al_params.append(pat)
+        elif etype == "user":
+            ev_clauses.append(
+                "(LOWER(COALESCE(user, '')) = ? OR LOWER(COALESCE(json_extract(event_json, '$.target_user'), '')) = ?)"
+            )
+            ev_params.extend([val_lower, val_lower])
+            al_clauses.append(
+                "(LOWER(COALESCE(user, '')) = ? OR LOWER(COALESCE(target_user, '')) = ?)"
+            )
+            al_params.extend([val_lower, val_lower])
+        elif etype == "host":
+            ev_clauses.append(
+                "(device_id = ? OR LOWER(COALESCE(json_extract(event_json, '$.device.hostname'), '')) = ?)"
+            )
+            ev_params.extend([val, val_lower])
+            al_clauses.append("(device_id = ? OR LOWER(device_hostname) = ?)")
+            al_params.extend([val, val_lower])
+        else:  # domain or hash
+            pat = f"%{_escape_like(val_lower)}%"
+            ev_clauses.append(
+                "(LOWER(message) LIKE ? ESCAPE '\\' OR LOWER(raw) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(json_extract(event_json, '$.object_name'), '')) LIKE ? ESCAPE '\\')"
+            )
+            ev_params.extend([pat, pat, pat])
+            al_clauses.append("LOWER(metadata_json) LIKE ? ESCAPE '\\'")
+            al_params.append(pat)
+
+        ev_where = f"WHERE {' AND '.join(ev_clauses)}"
+        al_where = f"WHERE {' AND '.join(al_clauses)}"
+
+        with self._lock:
+            ev_rows = self._conn.execute(
+                f"SELECT event_json FROM events {ev_where} ORDER BY event_time_sort ASC, event_id ASC LIMIT ?",
+                tuple([*ev_params, limit]),
+            ).fetchall()
+            events = [NormalizedEvent.model_validate_json(r["event_json"]) for r in ev_rows]
+            ev_ids = {ev.event_id for ev in events}
+
+            al_rows = self._conn.execute(
+                f"SELECT * FROM alerts {al_where} ORDER BY first_seen ASC",
+                tuple(al_params),
+            ).fetchall()
+            alerts_map: dict[str, Alert] = {
+                str(r["id"]): self._row_to_alert(r) for r in al_rows
+            }
+            if ev_ids:
+                # Include alerts referencing any matched event (e.g. IP present in event but not metadata)
+                all_al_sql = "SELECT * FROM alerts"
+                all_al_params: tuple[Any, ...] = ()
+                if tenant_id is not None:
+                    all_al_sql += " WHERE tenant_id = ?"
+                    all_al_params = (tenant_id,)
+                for row in self._conn.execute(all_al_sql, all_al_params).fetchall():
+                    aid = str(row["id"])
+                    if aid not in alerts_map:
+                        a_eids = set(json.loads(row["event_ids_json"] or "[]"))
+                        if a_eids & ev_ids:
+                            alerts_map[aid] = self._row_to_alert(row)
+
+            alerts = sorted(alerts_map.values(), key=lambda a: (a.first_seen, a.alert_id))
+
+            # Matching incidents via incident_entities or linked alerts
+            ent_sql = (
+                "SELECT DISTINCT i.* FROM incidents i "
+                "LEFT JOIN incident_entities ie ON i.id = ie.incident_id "
+                "LEFT JOIN incident_alerts ia ON i.id = ia.incident_id "
+                "WHERE "
+            )
+            inc_conds: list[str] = ["(ie.type = ? AND LOWER(ie.value) = ?)"]
+            inc_params: list[Any] = [etype, val_lower]
+            if etype == "host":
+                inc_conds.append("(ie.type = 'device' AND ie.value = ?)")
+                inc_params.append(val)
+            if alerts_map:
+                ph = ",".join("?" for _ in alerts_map)
+                inc_conds.append(f"ia.alert_id IN ({ph})")
+                inc_params.extend(alerts_map.keys())
+            where_inc = f"({' OR '.join(inc_conds)})"
+            if tenant_id is not None:
+                where_inc += " AND i.tenant_id = ?"
+                inc_params.append(tenant_id)
+            inc_rows = self._conn.execute(
+                f"{ent_sql}{where_inc} ORDER BY i.last_seen DESC",
+                tuple(inc_params),
+            ).fetchall()
+            incidents = [self._hydrate_incident_locked(r) for r in inc_rows]
+
+            # Matching assets & devices
+            asset_rows = self._conn.execute(
+                "SELECT * FROM assets" + (" WHERE tenant_id = ?" if tenant_id is not None else ""),
+                (tenant_id,) if tenant_id is not None else (),
+            ).fetchall()
+            assets: list[dict[str, Any]] = []
+            for r in asset_rows:
+                a = self._row_to_asset(r)
+                if etype == "host" and a["hostname"].lower() == val_lower:
+                    assets.append(a)
+                elif etype == "ip" and val in a["ips"]:
+                    assets.append(a)
+                elif etype == "user" and (a.get("owner") or "").lower() == val_lower:
+                    assets.append(a)
+
+            devices: list[dict[str, Any]] = []
+            if etype == "host":
+                dev_sql = "SELECT * FROM devices WHERE (id = ? OR LOWER(hostname) = ?)"
+                dev_params: list[Any] = [val, val_lower]
+                if tenant_id is not None:
+                    dev_sql += " AND tenant_id = ?"
+                    dev_params.append(tenant_id)
+                devices = [self._row_to_device(r) for r in self._conn.execute(dev_sql, tuple(dev_params)).fetchall()]
+
+            # Matching IOCs
+            ioc_types = ["hash", "sha256", "md5"] if etype == "hash" else [etype]
+            ioc_ph = ",".join("?" for _ in ioc_types)
+            ioc_sql = f"SELECT * FROM threat_intel_iocs WHERE indicator_type IN ({ioc_ph}) AND LOWER(indicator) = ?"
+            ioc_params: list[Any] = [*ioc_types, val_lower]
+            if tenant_id is not None:
+                ioc_sql += " AND tenant_id = ?"
+                ioc_params.append(tenant_id)
+            iocs = [self._row_to_ioc(r) for r in self._conn.execute(ioc_sql, tuple(ioc_params)).fetchall()]
+
+        return {
+            "events": events,
+            "alerts": alerts,
+            "incidents": incidents,
+            "assets": assets,
+            "devices": devices,
+            "iocs": iocs,
+        }
+
+    def get_explanation_cache(
+        self, cache_key: str, *, tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT payload_json, created_at FROM alert_explanations WHERE cache_key = ? AND tenant_id = ?",
+                    (cache_key, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT payload_json, created_at FROM alert_explanations WHERE cache_key = ?",
+                    (cache_key,),
+                ).fetchone()
+        if row is None:
+            return None
+        data = json.loads(row["payload_json"])
+        data["cached"] = True
+        data["generated_at"] = row["created_at"]
+        return data
+
+    def set_explanation_cache(
+        self,
+        cache_key: str,
+        tenant_id: str,
+        payload: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        to_store = {k: v for k, v in payload.items() if k != "cached"}
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO alert_explanations (cache_key, tenant_id, payload_json, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    created_at = excluded.created_at
+                """,
+                (cache_key, tenant_id, json.dumps(to_store), ts_iso),
+            )
+            self._conn.commit()

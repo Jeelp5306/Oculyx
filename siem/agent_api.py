@@ -25,6 +25,7 @@ from siem.ca import (
     VerifiedClientCert,
 )
 from siem.detection import Alert, DetectionEngine, DeviceContext, DeviceType
+from siem.incidents import group_alerts_into_incidents
 from siem.intel import IntelMatcher
 from siem.normaliser import normalize_batch
 from siem.schema import DeviceInfo, DeviceOS
@@ -472,6 +473,13 @@ def create_agent_router(
                     tenant_id=tenant_id,
                     asset_touch=asset_touch,
                 )
+                if alerts_by_id:
+                    group_alerts_into_incidents(
+                        storage,
+                        list(alerts_by_id.values()),
+                        events=events,
+                        now=now,
+                    )
                 if opensearch is not None and events:
                     opensearch.index_events(events)
             except (sqlite3.Error, StorageUnavailableError) as exc:

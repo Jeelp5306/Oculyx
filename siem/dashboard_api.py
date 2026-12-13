@@ -12,6 +12,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from siem.auth import (
@@ -39,6 +40,17 @@ from siem.detection import (
     RuleConditionError,
     RuleStatus,
     replay_rule,
+)
+from siem.explainer import explain_alert, explain_incident
+from siem.incidents import (
+    SUPPORTED_ENTITY_TYPES,
+    IncidentOperationError,
+    get_entity_timeline,
+    get_incident_detail,
+    group_alerts_into_incidents,
+    investigate_entity,
+    merge_incidents,
+    split_incident,
 )
 from siem.intel import (
     SUPPORTED_PROVIDERS,
@@ -111,6 +123,27 @@ class TenantCreateRequest(BaseModel):
     grouping_window_minutes: int = Field(default=60, ge=1, le=1440)
     retention_days: int = Field(default=180, ge=1, le=3650)
     branding: dict[str, Any] = Field(default_factory=dict)
+
+
+class TenantUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    grouping_window_minutes: int | None = Field(default=None, ge=1, le=1440)
+    retention_days: int | None = Field(default=None, ge=1, le=3650)
+    branding: dict[str, Any] | None = None
+
+
+class IncidentMergeRequest(BaseModel):
+    source_ids: list[str] = Field(min_length=1)
+
+
+class IncidentSplitRequest(BaseModel):
+    alert_ids: list[str] = Field(min_length=1)
+    title: str | None = Field(default=None, max_length=200)
+
+
+class IncidentUpdateRequest(BaseModel):
+    status: str | None = Field(default=None, pattern=r"^(open|investigating|resolved|closed)$")
+    title: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class AssetCreateRequest(BaseModel):
@@ -223,6 +256,8 @@ def evaluate_silent_devices(
     alerts = DetectionEngine(rules=[r008]).evaluate_heartbeat_silence(silent_contexts, now=now)
     for alert in alerts:
         storage.upsert_alert(alert)
+    if alerts:
+        group_alerts_into_incidents(storage, alerts, now=now)
     return alerts
 
 
@@ -232,6 +267,7 @@ def create_dashboard_router(
     clock: Callable[[], datetime] | None = None,
     rate_limit_max_requests: int = 100,
     rate_limit_window_seconds: int = 60,
+    llm_client: httpx.Client | None = None,
 ) -> APIRouter:
     """Build the /v1 dashboard API router."""
     get_now = clock or (lambda: datetime.now(timezone.utc))
@@ -752,6 +788,42 @@ def create_dashboard_router(
         )
         return tenant
 
+    @router.patch("/tenants/{target_tenant_id}", tags=["tenants"])
+    def update_tenant(
+        target_tenant_id: str,
+        body: TenantUpdateRequest,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        if session["role"] == UserRole.TENANT_ADMIN and str(session.get("tenant_id") or "default") != target_tenant_id:
+            raise DashboardAPIError(
+                status.HTTP_403_FORBIDDEN,
+                "forbidden",
+                "Cross-tenant access denied.",
+            )
+        updated = storage.update_tenant(
+            target_tenant_id,
+            name=body.name,
+            grouping_window_minutes=body.grouping_window_minutes,
+            retention_days=body.retention_days,
+            branding=body.branding,
+        )
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "tenant_not_found",
+                f"Tenant '{target_tenant_id}' was not found.",
+            )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="tenant.update",
+            target=target_tenant_id,
+            details={"grouping_window_minutes": updated["grouping_window_minutes"]},
+            tenant_id=target_tenant_id,
+            now=get_now(),
+        )
+        return updated
+
     # --- Asset Inventory & Criticality (F5.3) ---
 
     @router.get("/assets", tags=["assets"])
@@ -1075,6 +1147,225 @@ def create_dashboard_router(
             now=get_now(),
         )
 
+    # --- Incidents & Storytelling (F1.1) ---
+
+    @router.get("/incidents", tags=["incidents"])
+    def list_incidents(
+        incident_status: str | None = Query(default=None, alias="status"),
+        severity: Severity | None = None,
+        q: str | None = None,
+        limit: int = Query(default=100, ge=1, le=500),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        items = storage.list_incidents(
+            tenant_id=scope_tid,
+            status=incident_status,
+            severity=str(severity) if severity is not None else None,
+            q=q,
+            limit=limit,
+        )
+        return {"items": items}
+
+    @router.get("/incidents/{incident_id}", tags=["incidents"])
+    def get_incident(
+        incident_id: str,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        detail = get_incident_detail(storage, incident_id, tenant_id=scope_tid)
+        if detail is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "incident_not_found",
+                f"Incident '{incident_id}' was not found.",
+            )
+        return detail
+
+    @router.patch("/incidents/{incident_id}", tags=["incidents"])
+    def update_incident(
+        incident_id: str,
+        body: IncidentUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        updated = storage.update_incident_status(
+            incident_id,
+            tenant_id=scope_tid,
+            status=body.status,
+            title=body.title,
+            actor=session["username"],
+            now=get_now(),
+        )
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "incident_not_found",
+                f"Incident '{incident_id}' was not found.",
+            )
+        return updated
+
+    @router.post("/incidents/{incident_id}/merge", tags=["incidents"])
+    def merge_incidents_endpoint(
+        incident_id: str,
+        body: IncidentMergeRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            return merge_incidents(
+                storage,
+                scope_tid,
+                incident_id,
+                body.source_ids,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except KeyError as exc:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND, "incident_not_found", str(exc)
+            ) from exc
+        except IncidentOperationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_request", str(exc)
+            ) from exc
+
+    @router.post("/incidents/{incident_id}/split", tags=["incidents"])
+    def split_incident_endpoint(
+        incident_id: str,
+        body: IncidentSplitRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            return split_incident(
+                storage,
+                scope_tid,
+                incident_id,
+                body.alert_ids,
+                title=body.title,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except KeyError as exc:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND, "incident_not_found", str(exc)
+            ) from exc
+        except IncidentOperationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_request", str(exc)
+            ) from exc
+
+    # --- One-Click Entity Investigation (F1.2) ---
+
+    @router.get("/entities/{entity_type}/{value}/timeline", tags=["entities"])
+    def entity_timeline_endpoint(
+        entity_type: str,
+        value: str,
+        order: str = Query(default="asc", pattern=r"^(asc|desc)$"),
+        limit: int = Query(default=500, ge=1, le=2000),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        if entity_type.strip().lower() not in SUPPORTED_ENTITY_TYPES:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_entity_type",
+                f"Unsupported entity type '{entity_type}'.",
+            )
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return get_entity_timeline(
+            storage,
+            entity_type,
+            value,
+            tenant_id=scope_tid,
+            order=order,
+            limit=limit,
+        )
+
+    @router.get("/entities/{entity_type}/{value}", tags=["entities"])
+    def investigate_entity_endpoint(
+        entity_type: str,
+        value: str,
+        limit: int = Query(default=500, ge=1, le=2000),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        if entity_type.strip().lower() not in SUPPORTED_ENTITY_TYPES:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_entity_type",
+                f"Unsupported entity type '{entity_type}'.",
+            )
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return investigate_entity(
+            storage,
+            entity_type,
+            value,
+            tenant_id=scope_tid,
+            limit=limit,
+        )
+
+    # --- Explain Alert / Incident (F1.3) ---
+
+    @router.post("/alerts/{alert_id}/explain", tags=["explain"])
+    def explain_alert_endpoint(
+        alert_id: str,
+        refresh: bool = False,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        result = explain_alert(
+            storage,
+            alert_id,
+            tenant_id=scope_tid,
+            llm_client=llm_client,
+            refresh=refresh,
+            now=get_now(),
+        )
+        if result is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "alert_not_found",
+                f"Alert '{alert_id}' was not found.",
+            )
+        return result
+
+    @router.post("/incidents/{incident_id}/explain", tags=["explain"])
+    def explain_incident_endpoint(
+        incident_id: str,
+        refresh: bool = False,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        result = explain_incident(
+            storage,
+            incident_id,
+            tenant_id=scope_tid,
+            llm_client=llm_client,
+            refresh=refresh,
+            now=get_now(),
+        )
+        if result is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "incident_not_found",
+                f"Incident '{incident_id}' was not found.",
+            )
+        return result
+
     return router
 
 
@@ -1084,6 +1375,7 @@ def create_dashboard_app(
     clock: Callable[[], datetime] | None = None,
     rate_limit_max_requests: int = 100,
     rate_limit_window_seconds: int = 60,
+    llm_client: httpx.Client | None = None,
 ) -> FastAPI:
     """Create the FastAPI application for the dashboard surface."""
     store = storage or Storage()
@@ -1115,6 +1407,7 @@ def create_dashboard_app(
             clock=get_now,
             rate_limit_max_requests=rate_limit_max_requests,
             rate_limit_window_seconds=rate_limit_window_seconds,
+            llm_client=llm_client,
         )
     )
     return app

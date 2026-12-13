@@ -141,7 +141,7 @@
         "Tests cover 50 alerts merging into 1 chain incident, merge/split, entity timeline, and PII/secret redaction in explain"
       ],
       "priority": 12,
-      "passes": false,
+      "passes": true,
       "notes": ""
     },
     {
