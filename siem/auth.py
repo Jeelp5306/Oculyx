@@ -144,6 +144,11 @@ def ensure_user(
     return storage.ensure_user(username, hash_password(password), clean_role, secret)
 
 
+def _cookie_secure() -> bool:
+    """Default Secure cookies on; allow explicit SIEM_COOKIE_SECURE=false for local HTTP dev."""
+    return os.environ.get("SIEM_COOKIE_SECURE", "true").strip().lower() not in {"false", "0", "no"}
+
+
 def _resolve_runtime(request: Request) -> tuple[Storage, Callable[[], datetime]]:
     storage = getattr(request.state, "storage", None) or getattr(request.app.state, "storage", None)
     if storage is None:
@@ -437,7 +442,7 @@ def create_auth_router(
             key=SESSION_COOKIE_NAME,
             value=session_id,
             httponly=True,
-            secure=True,
+            secure=_cookie_secure(),
             samesite="strict",
             path="/",
             max_age=max_seconds,
@@ -464,7 +469,7 @@ def create_auth_router(
             key=SESSION_COOKIE_NAME,
             path="/",
             httponly=True,
-            secure=True,
+            secure=_cookie_secure(),
             samesite="strict",
         )
         return {"status": "ok"}

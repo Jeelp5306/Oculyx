@@ -1,0 +1,308 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { api, ApiError } from '../api/client';
+import { DeviceStatusBadge, EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
+import { Timestamp } from '../components/Timestamp';
+import type { DeviceRecord, DeviceType, EnrolmentTokenResponse, UserRole } from '../types';
+
+export function DevicesPage({
+  userRole,
+  refreshTick,
+  onInspectDeviceLogs,
+}: {
+  userRole: UserRole;
+  refreshTick: number;
+  onInspectDeviceLogs: (deviceId: string) => void;
+}) {
+  const [items, setItems] = useState<DeviceRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [deviceType, setDeviceType] = useState<DeviceType>('server');
+  const [isCrownJewel, setIsCrownJewel] = useState(false);
+  const [minting, setMinting] = useState(false);
+  const [tokenResult, setTokenResult] = useState<EnrolmentTokenResponse | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+
+  const isAdmin = userRole === 'admin';
+
+  const loadDevices = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.getDevices();
+      setItems(res.items);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load devices.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDevices();
+  }, [loadDevices, refreshTick]);
+
+  async function handleMintToken(e: FormEvent) {
+    e.preventDefault();
+    setMinting(true);
+    setActionError(null);
+    setCopied(false);
+    try {
+      const res = await api.createDeviceToken({
+        device_type: deviceType,
+        is_crown_jewel: isCrownJewel,
+        ttl_seconds: 3600,
+      });
+      setTokenResult(res);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : 'Failed to generate enrolment token.');
+    } finally {
+      setMinting(false);
+    }
+  }
+
+  async function handleRevoke(deviceId: string) {
+    setActionError(null);
+    try {
+      await api.revokeDevice(deviceId);
+      setConfirmRevokeId(null);
+      await loadDevices();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : 'Failed to revoke device.');
+    }
+  }
+
+  async function copyToken() {
+    if (!tokenResult) return;
+    try {
+      await navigator.clipboard.writeText(tokenResult.token);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <div className="stack-lg">
+      <div className="page-head">
+        <div>
+          <h1>Devices</h1>
+          <p className="muted">Enrolled endpoints, client certificate status, and heartbeat telemetry.</p>
+        </div>
+        {isAdmin ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setTokenResult(null);
+              setActionError(null);
+              setShowAddModal(true);
+            }}
+          >
+            Add device
+          </button>
+        ) : null}
+      </div>
+
+      {actionError ? (
+        <div className="form-error" role="alert">
+          {actionError}
+        </div>
+      ) : null}
+
+      <section className="panel">
+        {loading && items.length === 0 ? (
+          <SkeletonRows rows={5} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={loadDevices} />
+        ) : items.length === 0 ? (
+          <EmptyState
+            title="No enrolled devices yet"
+            description="Generate a single-use enrolment token and run the agent enrolment command on a Linux or Windows host."
+            action={
+              isAdmin ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setTokenResult(null);
+                    setShowAddModal(true);
+                  }}
+                >
+                  Add device
+                </button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Name / Hostname</th>
+                  <th>OS</th>
+                  <th>Type</th>
+                  <th>Agent Version</th>
+                  <th>Last Seen</th>
+                  <th>Status</th>
+                  <th>Events / min</th>
+                  {isAdmin ? <th>Actions</th> : null}
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((dev) => (
+                  <tr key={dev.id}>
+                    <td>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => onInspectDeviceLogs(dev.id)}
+                      >
+                        {dev.hostname}
+                      </button>
+                      <div className="badge-row">
+                        <span className="muted mono small-meta">{dev.id}</span>
+                        {dev.is_crown_jewel ? <span className="flag-pill">Crown Jewel</span> : null}
+                      </div>
+                    </td>
+                    <td className="mono">{dev.os}</td>
+                    <td className="mono">{dev.device_type}</td>
+                    <td className="mono">{dev.agent_version || '—'}</td>
+                    <td>
+                      <Timestamp value={dev.last_seen} />
+                    </td>
+                    <td>
+                      <DeviceStatusBadge status={dev.status} />
+                    </td>
+                    <td>{dev.events_per_minute.toFixed(1)}</td>
+                    {isAdmin ? (
+                      <td>
+                        {dev.revoked ? (
+                          <span className="muted">Revoked</span>
+                        ) : confirmRevokeId === dev.id ? (
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              onClick={() => handleRevoke(dev.id)}
+                            >
+                              Confirm Revoke
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() => setConfirmRevokeId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-xs"
+                            onClick={() => setConfirmRevokeId(dev.id)}
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </td>
+                    ) : null}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {showAddModal ? (
+        <div className="modal-backdrop" onClick={() => setShowAddModal(false)}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add device enrolment token"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2>Add Device — One-Time Enrolment Token</h2>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                aria-label="Close modal"
+                onClick={() => setShowAddModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="modal-body stack-md">
+              <form onSubmit={handleMintToken} className="stack-md">
+                <div className="grid-2">
+                  <div className="field">
+                    <label htmlFor="dev-type">Device type</label>
+                    <select
+                      id="dev-type"
+                      value={deviceType}
+                      onChange={(e) => setDeviceType(e.target.value as DeviceType)}
+                    >
+                      <option value="server">Server (5m heartbeat SLA)</option>
+                      <option value="laptop">Laptop (24h heartbeat SLA)</option>
+                      <option value="phone">Phone (24h heartbeat SLA)</option>
+                    </select>
+                  </div>
+                  <div className="field checkbox-field">
+                    <label htmlFor="dev-cj">
+                      <input
+                        id="dev-cj"
+                        type="checkbox"
+                        checked={isCrownJewel}
+                        onChange={(e) => setIsCrownJewel(e.target.checked)}
+                      />{' '}
+                      Crown-jewel asset (+1 alert severity escalation)
+                    </label>
+                  </div>
+                </div>
+                <div className="row-actions">
+                  <button type="submit" className="btn btn-primary" disabled={minting}>
+                    {minting ? 'Generating...' : 'Generate 1-hour Token'}
+                  </button>
+                </div>
+              </form>
+
+              {tokenResult ? (
+                <div className="stack-md">
+                  <div className="token-box">
+                    <div className="token-header">
+                      <strong>One-time token (single use)</strong>
+                      <button type="button" className="btn btn-secondary btn-xs" onClick={copyToken}>
+                        {copied ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                    <pre className="mono-raw">{tokenResult.token}</pre>
+                    <div className="muted small-meta">
+                      Expires: <Timestamp value={tokenResult.expires_at} />
+                    </div>
+                  </div>
+
+                  <div className="stack-xs">
+                    <h3>Linux enrolment &amp; Fluent Bit</h3>
+                    <pre className="mono-raw">{`sudo sh enroll.sh "${tokenResult.token}"\nsudo systemctl enable --now fluent-bit`}</pre>
+                  </div>
+
+                  <div className="stack-xs">
+                    <h3>Windows audit &amp; enrolment (Elevated PowerShell)</h3>
+                    <pre className="mono-raw">{`auditpol /set /subcategory:"Logon" /success:enable /failure:enable\n# Save CA cert & enrol via POST /v1/enroll with token "${tokenResult.token}"\n# Store client.crt/client.key under C:\\ProgramData\\siem-agent\\`}</pre>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
