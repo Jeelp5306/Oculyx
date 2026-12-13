@@ -82,13 +82,16 @@ class RuleConditionError(ValueError):
 
 
 class DeviceContext(BaseModel):
-    """Asset metadata used for crown-jewel escalation and R008 heartbeat checks."""
+    """Asset metadata used for crown-jewel / asset criticality escalation and R008 heartbeat checks."""
 
     id: str = Field(min_length=1)
+    tenant_id: str = Field(default="default", min_length=1)
     hostname: str = ""
     os: DeviceOS = DeviceOS.LINUX
     device_type: DeviceType = DeviceType.SERVER
     is_crown_jewel: bool = False
+    criticality: int = Field(default=3, ge=1, le=5)
+    holds_personal_data: bool = False
     last_seen: datetime | None = None
     status: str = "online"
 
@@ -117,6 +120,7 @@ class Alert(BaseModel):
     """Grouped security alert with optimistic locking version and history."""
 
     alert_id: str = Field(default_factory=lambda: f"alt-{uuid4().hex[:12]}")
+    tenant_id: str = Field(default="default", min_length=1)
     rule_id: str
     rule_title: str
     attack_ids: list[str] = Field(default_factory=list)
@@ -137,6 +141,7 @@ class Alert(BaseModel):
     event_ids: list[str] = Field(default_factory=list)
     notify: bool = True
     history: list[AlertHistoryEntry] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("first_seen", "last_seen", mode="after")
     @classmethod
@@ -148,6 +153,7 @@ class Rule(BaseModel):
     """Detection rule definition compatible with built-in and custom rules."""
 
     id: str = Field(min_length=1)
+    tenant_id: str = Field(default="default", min_length=1)
     title: str = Field(min_length=1)
     version: int = 1
     status: RuleStatus = RuleStatus.ACTIVE
@@ -251,6 +257,25 @@ def escalate_crown_jewel(severity: Severity, is_crown_jewel: bool) -> Severity:
     if severity == Severity.HIGH:
         return Severity.CRITICAL
     return severity
+
+
+def adjust_severity_for_asset(
+    severity: Severity,
+    *,
+    is_crown_jewel: bool = False,
+    criticality: int = 3,
+    holds_personal_data: bool = False,
+) -> Severity:
+    """Single-pass asset severity adjustment: criticality>=4 / personal-data raises low->med->high->crit."""
+    if criticality >= 4 or holds_personal_data:
+        if severity == Severity.LOW:
+            return Severity.MEDIUM
+        if severity == Severity.MEDIUM:
+            return Severity.HIGH
+        if severity == Severity.HIGH:
+            return Severity.CRITICAL
+        return severity
+    return escalate_crown_jewel(severity, is_crown_jewel)
 
 
 def _max_severity(a: Severity, b: Severity) -> Severity:
@@ -631,12 +656,12 @@ class DetectionEngine:
         self._seen_event_ids: set[str] = set()
         # (rule_id, group_key) -> sorted list of (event_time, event_id)
         self._windows: dict[tuple[str, str], list[tuple[datetime, str]]] = defaultdict(list)
-        # (device_id, user_lower) -> latest event_time when R002 fired
-        self._r002_fired_at: dict[tuple[str, str], datetime] = {}
+        # (tenant_id, device_id, user_lower) -> latest event_time when R002 fired
+        self._r002_fired_at: dict[tuple[str, str, str], datetime] = {}
         # alert_id -> Alert
         self._alerts: dict[str, Alert] = {}
-        # (rule_id, group_key) -> latest alert_id
-        self._latest_alert_by_key: dict[tuple[str, str], str] = {}
+        # (tenant_id, rule_id, group_key) -> latest alert_id
+        self._latest_alert_by_key: dict[tuple[str, str, str], str] = {}
 
     @property
     def rules(self) -> list[Rule]:
@@ -678,7 +703,7 @@ class DetectionEngine:
         self._seen_event_ids.update(seen_event_ids)
         for alert in alerts:
             self._alerts[alert.alert_id] = alert
-            key = (alert.rule_id, alert.group_key)
+            key = (alert.tenant_id, alert.rule_id, alert.group_key)
             prev_id = self._latest_alert_by_key.get(key)
             prev = self._alerts.get(prev_id) if prev_id else None
             if prev is None or alert.last_seen >= prev.last_seen:
@@ -772,6 +797,7 @@ class DetectionEngine:
     def _upsert_alert(
         self,
         *,
+        tenant_id: str = "default",
         rule: Rule,
         group_key: str,
         severity: Severity,
@@ -783,7 +809,7 @@ class DetectionEngine:
         match_time: datetime,
         linked_event_ids: list[str],
     ) -> Alert:
-        key = (rule.id, group_key)
+        key = (tenant_id, rule.id, group_key)
         existing_id = self._latest_alert_by_key.get(key)
         existing = self._alerts.get(existing_id) if existing_id else None
 
@@ -807,6 +833,7 @@ class DetectionEngine:
             return existing
 
         alert = Alert(
+            tenant_id=tenant_id,
             rule_id=rule.id,
             rule_title=rule.title,
             attack_ids=list(rule.attack),
@@ -843,7 +870,11 @@ class DetectionEngine:
         group_key = _compute_group_key(event, rule.group_by or ["device"])
         window = timedelta(seconds=rule.window_seconds or 300)
         linked = self._record_window_event(
-            (rule.id, group_key), event.event_time, event.event_id, window, rule.threshold
+            (rule.id, f"{event.tenant_id}|{group_key}"),
+            event.event_time,
+            event.event_id,
+            window,
+            rule.threshold,
         )
         return (True, linked) if linked else (False, [])
 
@@ -859,12 +890,15 @@ class DetectionEngine:
             return DetectionResult(event=event, alerts=[], deduplicated=True)
         self._seen_event_ids.add(event.event_id)
 
+        tenant_id = event.tenant_id or (event.device.tenant_id if event.device else "default")
         ctx = device_context or self._devices.get(event.device.id)
         crown_jewel = (
             is_crown_jewel
             if is_crown_jewel is not None
             else (ctx.is_crown_jewel if ctx is not None else False)
         )
+        criticality = ctx.criticality if ctx is not None else 3
+        holds_personal_data = ctx.holds_personal_data if ctx is not None else False
 
         is_late = (event.ingest_time - event.event_time) > LATE_EVENT_THRESHOLD
         if is_late and "late" not in event.flags:
@@ -876,6 +910,8 @@ class DetectionEngine:
 
         for rule in self._rules.values():
             if rule.status not in {RuleStatus.ACTIVE, RuleStatus.TESTING}:
+                continue
+            if not rule.builtin and rule.tenant_id not in {tenant_id, "default"}:
                 continue
             if rule.id == "R008":
                 continue
@@ -894,7 +930,7 @@ class DetectionEngine:
                     ):
                         gkey = _compute_group_key(event, rule.group_by)
                         window_ids = self._record_window_event(
-                            ("R002", gkey),
+                            ("R002", f"{tenant_id}|{gkey}"),
                             event.event_time,
                             event.event_id,
                             R002_WINDOW,
@@ -911,7 +947,7 @@ class DetectionEngine:
                         and event.user
                     ):
                         fired_at = self._r002_fired_at.get(
-                            (event.device.id, event.user.lower())
+                            (tenant_id, event.device.id, event.user.lower())
                         )
                         if fired_at is not None and timedelta(0) <= (
                             event.event_time - fired_at
@@ -934,7 +970,7 @@ class DetectionEngine:
                 continue
 
             if r002_fired_now and rule.id == "R002" and event.user:
-                ukey = (event.device.id, event.user.lower())
+                ukey = (tenant_id, event.device.id, event.user.lower())
                 prev = self._r002_fired_at.get(ukey)
                 if prev is None or event.event_time > prev:
                     self._r002_fired_at[ukey] = event.event_time
@@ -943,10 +979,16 @@ class DetectionEngine:
                 event.rule_ids.append(rule.id)
 
             event.severity = _max_severity(event.severity, rule.severity)
-            alert_sev = escalate_crown_jewel(rule.severity, crown_jewel)
+            alert_sev = adjust_severity_for_asset(
+                rule.severity,
+                is_crown_jewel=crown_jewel,
+                criticality=criticality,
+                holds_personal_data=holds_personal_data,
+            )
 
             group_key = _compute_group_key(event, rule.group_by)
             alert = self._upsert_alert(
+                tenant_id=tenant_id,
                 rule=rule,
                 group_key=group_key,
                 severity=alert_sev,
@@ -961,7 +1003,12 @@ class DetectionEngine:
             matched_alerts.append(alert)
 
         # Asset weighting applies once to final event severity (baseline or rule-raised)
-        event.severity = escalate_crown_jewel(event.severity, crown_jewel)
+        event.severity = adjust_severity_for_asset(
+            event.severity,
+            is_crown_jewel=crown_jewel,
+            criticality=criticality,
+            holds_personal_data=holds_personal_data,
+        )
 
         return DetectionResult(
             event=event,
@@ -1000,8 +1047,14 @@ class DetectionEngine:
                 continue
             threshold = HEARTBEAT_THRESHOLDS[dev.device_type]
             if (check_time - dev.last_seen) > threshold:
-                sev = escalate_crown_jewel(rule.severity, dev.is_crown_jewel)
+                sev = adjust_severity_for_asset(
+                    rule.severity,
+                    is_crown_jewel=dev.is_crown_jewel,
+                    criticality=dev.criticality,
+                    holds_personal_data=dev.holds_personal_data,
+                )
                 alert = self._upsert_alert(
+                    tenant_id=dev.tenant_id,
                     rule=rule,
                     group_key=dev.id,
                     severity=sev,

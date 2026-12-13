@@ -1,17 +1,14 @@
 {
   "project": "Hybrid SIEM Dashboard",
   "branchName": "ralph/siem-mvp",
-  "description": "Self-hosted Hybrid SIEM Dashboard for Windows and Linux v1 MVP: mTLS device enrolment, log normalisation, MITRE ATT&CK v19 detection engine, RBAC/MFA API, and React dark-mode SOC dashboard.",
+  "description": "Self-hosted Hybrid SIEM Dashboard for Windows and Linux: v1 MVP plus Analyst Experience, Sigma/MITRE/Baselines, Response/Cases/Reports, India Compliance (DPDP/CERT-In/Multi-tenant), Threat Intel/Assets/Attack Map, and Role-based/Notification UX.",
   "userStories": [
     {
       "id": "US-001",
       "title": "Project scaffold, Python/Node tooling, and Docker Compose",
-      "description": "As a developer, I need the Python backend package, test runner, and Docker Compose stack (Redpanda/Kafka, OpenSearch, PostgreSQL) scaffolded so subsequent stories build cleanly.",
+      "description": "As a developer, I need the Python backend package, test runner, and Docker Compose stack scaffolded.",
       "acceptanceCriteria": [
-        "Create pyproject.toml with Python >=3.11, FastAPI, uvicorn, pydantic, cryptography, pyotp, httpx, pytest dependencies",
-        "Create docker-compose.yml with Redpanda (Kafka-compatible), OpenSearch, PostgreSQL, backend, and frontend services",
-        "Create minimal siem/__init__.py and tests/test_smoke.py",
-        "Install/verify Python venv via uv and run pytest passing"
+        "pyproject.toml, docker-compose.yml, siem/__init__.py, tests/test_smoke.py, uv sync + pytest passing"
       ],
       "priority": 1,
       "passes": true,
@@ -20,13 +17,9 @@
     {
       "id": "US-002",
       "title": "Common event schema v1.0 and deterministic event_id",
-      "description": "As a pipeline engineer, I want a strict Common Event Schema v1.0 model so every OS event is normalised with deterministic deduplication and safety limits.",
+      "description": "NormalizedEvent v1.0 model, truncation/clock_skew flags, and SHA-256 event_id.",
       "acceptanceCriteria": [
-        "Implement NormalizedEvent in siem/schema.py matching docs/log-schema.md v1.0 fields, enums, and max lengths (raw <= 64KB, command_line <= 32KB, message <= 8KB)",
-        "Implement compute_event_id using SHA-256(device_id | source | key | event_time)",
-        "Flag truncated values with 'truncated' and future event_time > 5 min with 'clock_skew'",
-        "Unit tests cover valid events, truncation flagging, clock_skew flagging, and deterministic event_id",
-        "Typecheck/tests pass"
+        "siem/schema.py and tests/test_schema.py passing"
       ],
       "priority": 2,
       "passes": true,
@@ -35,13 +28,9 @@
     {
       "id": "US-003",
       "title": "Linux and Windows log normalisers with dead-letter queue",
-      "description": "As a pipeline engineer, I need normalisers for Linux (sshd, useradd, usermod/gpasswd) and Windows (4624, 4625, 4720, 4728/4732/4756, 4688, Sysmon 1, 4698, 7045, 1102) with DLQ fallback.",
+      "description": "Normalise Linux journald/auditd and Windows eventlog/Sysmon with DLQ fallback and S-05 protection.",
       "acceptanceCriteria": [
-        "Implement siem/normaliser.py parsing linux.journald, linux.auditd, and windows.eventlog payloads into NormalizedEvent",
-        "Unparseable records route to DLQ output without crashing or silently dropping events",
-        "Baseline syslog severity (0-2 high, 3 medium, 4-7 low) and Windows default low applied",
-        "Strip/escape embedded fake newlines so S-05 log-forging cannot create extra events",
-        "Unit tests cover all documented event codes/patterns and DLQ behavior; tests pass"
+        "siem/normaliser.py and tests/test_normaliser.py passing"
       ],
       "priority": 3,
       "passes": true,
@@ -50,13 +39,9 @@
     {
       "id": "US-004",
       "title": "MITRE ATT&CK v19 detection engine (R001-R008)",
-      "description": "As a SOC analyst, I want rules R001-R008 evaluated with event_id deduplication, time windows, alert grouping, and crown-jewel escalation.",
+      "description": "DetectionEngine rules R001-R008, dedup, windows, alert grouping, crown-jewel escalation.",
       "acceptanceCriteria": [
-        "Implement siem/detection.py supporting rules R001 through R008 with ATT&CK Enterprise v19 IDs",
-        "Ignore duplicate event_id; ignore events >24h late for threshold windows (flag late)",
-        "Group repeated matches within 1 hour into open alert; raise severity on crown-jewel assets (medium->high, high->critical)",
-        "Compare usernames case-insensitively and match Windows privileged groups by SID (S-1-5-32-544, -512, -519)",
-        "Unit tests cover A-01 through A-07, T-07, T-08, T-09; tests pass"
+        "siem/detection.py and tests/test_detection.py passing"
       ],
       "priority": 4,
       "passes": true,
@@ -65,12 +50,9 @@
     {
       "id": "US-005",
       "title": "Storage layer, internal CA, device enrolment, and revocation",
-      "description": "As a security admin, I want one-time enrolment tokens, an internal CA issuing mTLS client certs, renewal, and certificate revocation.",
+      "description": "SQLite Storage, InternalCA, /v1/enroll, /v1/certificates/renew, and device revocation.",
       "acceptanceCriteria": [
-        "Implement siem/storage.py (SQLite for fast local/CI + PostgreSQL/OpenSearch-compatible interfaces for events, alerts, devices, tokens, rules, audit_logs, dead_letters)",
-        "Implement siem/ca.py generating internal CA + signing CSRs ignoring requested CSR subject and binding CN=device_id",
-        "Implement POST /v1/enroll (single-use 1h token), POST /v1/certificates/renew, and DELETE /v1/devices/{id} (revoke cert, keep history)",
-        "Unit/integration tests cover T-01 and S-03 (device identity taken from cert, never payload); tests pass"
+        "siem/storage.py, siem/ca.py, siem/agent_api.py, and tests/test_ca_and_storage.py passing"
       ],
       "priority": 5,
       "passes": true,
@@ -79,13 +61,9 @@
     {
       "id": "US-006",
       "title": "Agent ingest gateway (/v1/ingest and /v1/heartbeat)",
-      "description": "As a collector agent, I need HTTPS/mTLS-ready /v1/ingest and /v1/heartbeat endpoints with gzip support, size limits, and pipeline processing.",
+      "description": "Gzip-safe /v1/ingest (5MB/20MB caps), mTLS cert identity, DLQ, rate limiting, and /v1/heartbeat.",
       "acceptanceCriteria": [
-        "Implement POST /v1/ingest accepting gzip JSON arrays (max 5MB compressed, 20MB uncompressed; 413 on overflow)",
-        "Reject revoked or unauthenticated device certificates with 401 and derive device_id strictly from verified cert",
-        "Send bad records inside valid batches to DLQ and still return 202 {accepted: N}",
-        "Implement POST /v1/heartbeat updating device last_seen and online status",
-        "Tests cover S-03, S-04, T-05 deduplication, and T-06 DLQ; tests pass"
+        "siem/agent_api.py and tests/test_ingest.py passing"
       ],
       "priority": 6,
       "passes": true,
@@ -94,13 +72,9 @@
     {
       "id": "US-007",
       "title": "Dashboard authentication, TOTP MFA, RBAC, and audit trail",
-      "description": "As a security admin, I want password + TOTP MFA login, hardened session cookies, CSRF protection, lockout, RBAC, and append-only audit logs.",
+      "description": "scrypt + TOTP MFA, hardened cookies, CSRF, lockout, RBAC, and append-only audit_logs.",
       "acceptanceCriteria": [
-        "Implement POST /v1/auth/login, POST /v1/auth/mfa, POST /v1/auth/logout with Secure/HttpOnly/SameSite=Strict cookies and CSRF header checks on mutations",
-        "Enforce 30m idle / 8h max session timeouts and account lockout after 5 failed logins",
-        "Enforce Admin, Analyst, and Auditor RBAC matrix on all endpoints",
-        "Record auth, device, alert, and rule mutations to append-only audit trail (never logging secrets)",
-        "Tests cover T-13 and T-14; tests pass"
+        "siem/auth.py, siem/dashboard_api.py, and tests/test_auth.py passing"
       ],
       "priority": 7,
       "passes": true,
@@ -109,12 +83,9 @@
     {
       "id": "US-008",
       "title": "Dashboard query, alert workflow, device, and rule APIs",
-      "description": "As a SOC analyst, I want endpoints for stats, plain-text event search, alerts with optimistic locking, devices, rules, and audit logs.",
+      "description": "/v1/stats, /v1/events, /v1/alerts, /v1/devices, /v1/rules, and /v1/audit.",
       "acceptanceCriteria": [
-        "Implement GET /v1/stats, GET /v1/events (cursor pagination, plain-text q without raw query injection), GET /v1/events/{id}",
-        "Implement GET /v1/alerts, GET /v1/alerts/{id}, PATCH /v1/alerts/{id} (version check returning 409 on stale version, reason required for closed/false_positive)",
-        "Implement GET /v1/devices, POST /v1/devices/tokens, GET/POST/PATCH /v1/rules, and GET /v1/audit",
-        "Tests cover T-09, T-10, T-11, T-16, and S-02; tests pass"
+        "siem/dashboard_api.py and tests/test_dashboard_api.py passing"
       ],
       "priority": 8,
       "passes": true,
@@ -123,10 +94,8 @@
     {
       "id": "US-009",
       "title": "React + TypeScript dark-theme SIEM Dashboard UI",
-      "description": "As a SOC analyst, I want a dark-theme React dashboard with Overview, Alerts drawer, Log Explorer, Devices, Rules, Audit Trail, and Login/MFA.",
+      "description": "Vite + React + TypeScript dashboard matching docs/design.md.",
       "acceptanceCriteria": [
-        "Scaffold frontend/ with Vite + React + TypeScript using design tokens (#0F172A bg, #1E293B panel, Inter/JetBrains Mono, non-color severity icons)",
-        "Implement Login + MFA flow, Overview (severity cards, stacked events chart, top devices, open Critical/High alerts), Alerts + side drawer, Log Explorer (plain-text log rendering), Devices + Add Device token modal, Rules, and Audit Trail",
         "Build passes (npm run build) and TypeScript check passes (tsc --noEmit)",
         "Verify in browser using browser subagent (including S-01 XSS plain-text check)"
       ],
@@ -137,15 +106,129 @@
     {
       "id": "US-010",
       "title": "Agent configs, worker/OpenSearch adapter, and full E2E verification",
-      "description": "As an operator, I need ready-to-use Linux/Windows Fluent Bit configs, OpenSearch/Kafka adapters, and an end-to-end test suite verifying all v1 requirements.",
+      "description": "Linux/Windows Fluent Bit configs, OpenSearch/Kafka adapters, Dockerfile, README, and full E2E tests.",
       "acceptanceCriteria": [
-        "Add agents/linux/ and agents/windows/ configs and enrolment script matching docs/agent-setup.md",
-        "Add OpenSearch/Kafka integration adapters in siem/adapters.py wired cleanly via env config",
-        "Run full pytest suite covering T-01..T-14, A-01..A-07, S-01..S-06 and verify frontend build",
-        "Update README.md and AGENTS.md with exact run/test commands"
+        "agents/, siem/adapters.py, Dockerfile, README.md, and tests/test_e2e_v1.py passing"
       ],
       "priority": 10,
       "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-011",
+      "title": "Multi-tenant isolation, Asset Inventory & Criticality, and Threat Intel/Geo Map",
+      "description": "Add tenant_id isolation (F4.4), asset inventory/criticality 1-5 + personal-data tags + auto-discovery (F5.3), threat intel IOC feeds + ingest matching (F5.1), and aggregated geo threat map (F5.2).",
+      "acceptanceCriteria": [
+        "Add tenant_id column (default 'default') across events, alerts, devices, rules, assets, cases, incidents, audit_logs, and enforce server-side tenant scoping on all queries",
+        "Add assets table (hostname, ips, owner, os, asset_type, environment, criticality 1-5, tags, holds_personal_data, is_known) with CSV import, unknown-asset auto-discovery on ingest, and severity adjustment",
+        "Add threat_intel_iocs table + CSV/STIX JSON import + pluggable AbuseIPDB/OTX/VirusTotal/MISP connector interface + TTL cache + auto-alert on IOC match",
+        "Add GET /v1/assets, POST /v1/assets, PATCH /v1/assets/{id}, POST /v1/assets/import, GET/POST /v1/intel/iocs, POST /v1/intel/import, GET /v1/threat-map (geo aggregation + demo mode), GET/POST /v1/tenants",
+        "Tests cover tenant isolation (F4.4), DC criticality outranking test PC (F5.3), known-bad IP IOC alerting (F5.1), and geo aggregation (F5.2)"
+      ],
+      "priority": 11,
+      "passes": true,
+      "notes": ""
+    },
+    {
+      "id": "US-012",
+      "title": "Incident grouping + storytelling, Entity investigation, and Explain Alert/Incident",
+      "description": "Implement F1.1 Incident grouping + MITRE tactic-chain storytelling, F1.2 one-click entity investigation, and F1.3 redacted Explain Alert/Incident with local LLM support and static fallback.",
+      "acceptanceCriteria": [
+        "Add incidents, incident_alerts, incident_entities tables and siem/incidents.py grouping alerts by shared entity within configurable per-tenant window (default 60m) and MITRE tactic order",
+        "Auto-generate readable ordered story_text; expose GET /v1/incidents, GET /v1/incidents/{id}, POST /v1/incidents/{id}/merge, POST /v1/incidents/{id}/split",
+        "Expose GET /v1/entities/{type}/{value} and GET /v1/entities/{type}/{value}/timeline for ip, user, host, domain, hash with threat intel, asset info, geo, and peers",
+        "Implement siem/explainer.py with secret/PII redaction, optional local Ollama/LLM endpoint, deterministic fallback, and caching via POST /v1/alerts/{id}/explain and POST /v1/incidents/{id}/explain",
+        "Tests cover 50 alerts merging into 1 chain incident, merge/split, entity timeline, and PII/secret redaction in explain"
+      ],
+      "priority": 12,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-013",
+      "title": "Safe Query DSL, Natural-Language Search, Saved Searches, and Custom Layouts",
+      "description": "Implement F1.4 validated query DSL + NL-to-DSL search translator (20+ test phrases) and F6.2 saved searches & widget layouts.",
+      "acceptanceCriteria": [
+        "Implement siem/nl_search.py with strict schema-validated QueryDSL (allowed fields/operators, tenant scoping, read-only limits) and deterministic NL->DSL translator (+ optional LLM validator)",
+        "Expose POST /v1/search/nl ({text} -> {dsl, results, total}) and POST /v1/search ({dsl} -> {results, total})",
+        "Expose GET/POST/DELETE /v1/saved-searches and GET/PUT /v1/layouts",
+        "Tests verify >= 20 NL phrases translate accurately and invalid/injection DSL payloads are rejected"
+      ],
+      "priority": 13,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-014",
+      "title": "Sigma rule import, MITRE coverage heatmap, Rule Replay, and Baselines",
+      "description": "Implement F2.1 Sigma YAML/ZIP importer, F2.2 MITRE ATT&CK coverage heatmap, F2.3 historical rule replay with exclusions, and F2.4 entity anomaly baselines.",
+      "acceptanceCriteria": [
+        "Implement siem/sigma.py importing Sigma YAML (single, multi-doc, or ZIP) into internal DSL rules, mapping Windows/Linux fields, extracting attack.tXXXX tags, and reporting unsupported rules with reasons",
+        "Expose POST /v1/rules/sigma/import, POST /v1/rules/sigma/bulk-enable, and GET /v1/mitre/coverage (tactics x techniques matrix, data-source filter, recent hits, JSON export)",
+        "Expose POST /v1/rules/replay returning hit count, hits_per_day, top_entities, sample_events, estimated_alerts_per_day, and exclusion helper",
+        "Implement siem/baselines.py with baselines table, 14-day maturity tracking, off-hours/first-time-country/EWMA-spike/rare-process detections with plain-English reason, and POST /v1/baselines/expected",
+        "Tests cover Sigma import + MITRE cell update, replay metrics, and synthetic off-hours anomaly alert after 14-day baseline"
+      ],
+      "priority": 14,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-015",
+      "title": "Playbook automation, Case management, Reports, and Notifications",
+      "description": "Implement F3.1 playbooks with allowlist/approval/rollback, F3.2 cases + SLAs, F3.3 downloadable reports, and F6.4 Telegram/WhatsApp/Email/Webhook notifications.",
+      "acceptanceCriteria": [
+        "Implement siem/playbooks.py with playbooks & playbook_runs tables, approval gate, dry-run mode, rollback, and safety allowlist refusing protected IPs/DCs/accounts",
+        "Implement siem/cases.py with cases, case_notes, SLA timers/breaches, resolution types (FP feeds back exclusion suggestion), and Technical/Management/Compliance report generation with SHA-256 evidence hash (<10s)",
+        "Implement siem/notifier.py with notification channels (webhook, email, slack, telegram, whatsapp), routing rules, throttling/dedup, delivery logs, and Telegram inline ack callback",
+        "Expose /v1/playbooks*, /v1/cases*, /v1/notifications* endpoints with RBAC & audit logging",
+        "Tests cover allowlist refusal, SLA breach detection, report generation, notification throttling, and Telegram ack"
+      ],
+      "priority": 15,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-016",
+      "title": "India Compliance (DPDP & CERT-In) and One-Server Health/Setup Wizard",
+      "description": "Implement F4.1 DPDP dashboard/breach workflow, F4.2 CERT-In 180-day retention/6h reporting/hash-chained audit proof, and F4.3 health & first-run setup wizard.",
+      "acceptanceCriteria": [
+        "Implement siem/compliance.py with DPDP data-fiduciary inventory, personal-data breach workflow & configurable deadlines, controls readiness matrix, consent/rights log, and DPDP readiness export",
+        "Implement CERT-In 180-day configurable retention policy + enforcement, log-source completeness checklist, 6-hour incident reporting countdown & pre-filled export, NTP clock-skew summary, and SHA-256 hash-chained audit_logs verification",
+        "Expose /v1/compliance/dpdp*, /v1/compliance/certin*, /v1/compliance/retention*, /v1/system/health, and /v1/setup/wizard",
+        "Tests cover holds_personal_data severity boost + breach workflow, retention compliant yes/no proof, 6h countdown, and audit hash-chain tamper detection"
+      ],
+      "priority": 16,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-017",
+      "title": "Frontend UI Part 1: Incidents, Entity Drawer, NL Search, Role Homes, Shortcuts",
+      "description": "Expand React frontend with F1.1-F1.4 and F6.1-F6.3: Incidents + Explain, clickable Entity Drawer, NL Search + Saved Searches, Role Homes, Light/Dark & Density toggles, and keyboard shortcuts.",
+      "acceptanceCriteria": [
+        "Add Incidents page (grouped chains, story timeline, merge/split, Explain button) and Explain panel in AlertDrawer",
+        "Add global clickable EntityDrawer across alerts, incidents, and logs with pivot actions",
+        "Upgrade LogExplorer with Natural-Language Search bar showing editable DSL + Saved Searches",
+        "Add Role-based Home switcher (Analyst / Manager / CISO), Light/Dark & Compact/Comfortable toggles, and keyboard shortcuts (/, g i, j/k)",
+        "frontend npm run build and npx tsc --noEmit pass"
+      ],
+      "priority": 17,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-018",
+      "title": "Frontend UI Part 2: Sigma/MITRE, Cases/Playbooks, Assets/Intel/Map, Compliance, Notifications & Full Verification",
+      "description": "Complete React UI for F2.x, F3.x, F4.x, F5.x, F6.4, update README/AGENTS/graphify, and verify full test suite + build.",
+      "acceptanceCriteria": [
+        "Add Detection/Sigma importer, MITRE ATT&CK coverage heatmap, Rule Replay & Baselines views",
+        "Add Cases (Kanban + List + Report export), Playbooks, Assets & Threat Intel + Geo Attack Map (with demo mode)",
+        "Add India Compliance (DPDP + CERT-In dashboard), Notifications config, and System Health / Setup Wizard pages",
+        "Run full uv run pytest -v, cd frontend; npm run build; npx tsc --noEmit, and graphify update ."
+      ],
+      "priority": 18,
+      "passes": false,
       "notes": ""
     }
   ]

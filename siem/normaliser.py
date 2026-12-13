@@ -199,6 +199,7 @@ def _normalise_journald(
     raw = _serialize_raw(record)
     return NormalizedEvent(
         event_id=compute_event_id(device.id, source, raw, event_time),
+        tenant_id=device.tenant_id,
         event_time=event_time,
         ingest_time=ingest_time,
         device=device,
@@ -274,6 +275,7 @@ def _normalise_auditd(
     message = line or f"auditd {audit_type}"
     return NormalizedEvent(
         event_id=compute_event_id(device.id, "auditd", raw, event_time),
+        tenant_id=device.tenant_id,
         event_time=event_time,
         ingest_time=ingest_time,
         device=device,
@@ -428,6 +430,7 @@ def _normalise_windows(
     host_probe = {**system, **record}
     return NormalizedEvent(
         event_id=compute_event_id(device.id, source, str(record_id).strip(), event_time),
+        tenant_id=device.tenant_id,
         event_time=event_time,
         ingest_time=ingest_time,
         device=device,

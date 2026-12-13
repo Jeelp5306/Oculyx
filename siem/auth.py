@@ -40,6 +40,13 @@ class UserRole(StrEnum):
     ADMIN = "admin"
     ANALYST = "analyst"
     AUDITOR = "auditor"
+    MSSP_ADMIN = "mssp_admin"
+    MSSP_ANALYST = "mssp_analyst"
+    TENANT_ADMIN = "tenant_admin"
+    TENANT_VIEWER = "tenant_viewer"
+
+
+MSSP_ROLES = frozenset({UserRole.MSSP_ADMIN, UserRole.MSSP_ANALYST})
 
 
 class DashboardAPIError(Exception):
@@ -122,12 +129,15 @@ def create_user(
     password: str,
     role: UserRole | str,
     *,
+    tenant_id: str = "default",
     totp_secret: str | None = None,
 ) -> dict[str, Any]:
     """Create a dashboard user with scrypt password hash and TOTP secret."""
     clean_role = str(UserRole(role))
     secret = totp_secret or pyotp.random_base32()
-    return storage.create_user(username, hash_password(password), clean_role, secret)
+    return storage.create_user(
+        username, hash_password(password), clean_role, secret, tenant_id=tenant_id
+    )
 
 
 def ensure_user(
@@ -136,12 +146,37 @@ def ensure_user(
     password: str,
     role: UserRole | str,
     *,
+    tenant_id: str = "default",
     totp_secret: str | None = None,
 ) -> dict[str, Any]:
     """Idempotently provision a dashboard user if absent."""
     clean_role = str(UserRole(role))
     secret = totp_secret or pyotp.random_base32()
-    return storage.ensure_user(username, hash_password(password), clean_role, secret)
+    return storage.ensure_user(
+        username, hash_password(password), clean_role, secret, tenant_id=tenant_id
+    )
+
+
+def resolve_tenant_scope(
+    session: dict[str, Any],
+    requested_tenant_id: str | None = None,
+    *,
+    for_write: bool = False,
+) -> str | None:
+    """Enforce server-side tenant isolation; only MSSP roles may query/switch tenants."""
+    user_tenant = str(session.get("tenant_id") or "default")
+    req_tid = requested_tenant_id.strip() if requested_tenant_id else None
+    if session.get("role") in MSSP_ROLES:
+        if req_tid:
+            return req_tid
+        return user_tenant if for_write else None
+    if req_tid is not None and req_tid != user_tenant:
+        raise DashboardAPIError(
+            status.HTTP_403_FORBIDDEN,
+            "forbidden",
+            "Cross-tenant access denied.",
+        )
+    return user_tenant
 
 
 def _cookie_secure() -> bool:
@@ -336,12 +371,14 @@ def create_auth_router(
                 "Invalid username or password.",
             )
 
+        user_tenant = str(user.get("tenant_id") or "default")
         storage.reset_user_login_failures(user["username"])
         challenge_token = secrets.token_urlsafe(32)
         storage.create_mfa_challenge(
             hash_token(challenge_token),
             user["username"],
             user["role"],
+            tenant_id=user_tenant,
             ttl_seconds=MFA_CHALLENGE_TTL_SECONDS,
             now=now,
         )
@@ -349,7 +386,8 @@ def create_auth_router(
             actor=user["username"],
             action="auth.login_password_ok",
             target=user["username"],
-            details={"role": user["role"]},
+            details={"role": user["role"], "tenant_id": user_tenant},
+            tenant_id=user_tenant,
             now=now,
         )
         return {"mfa_required": True, "challenge_token": challenge_token}
@@ -418,6 +456,7 @@ def create_auth_router(
                 "MFA challenge has already been used.",
             )
 
+        user_tenant = str(user.get("tenant_id") or "default")
         storage.reset_user_login_failures(user["username"])
         session_id = secrets.token_urlsafe(32)
         csrf_token = secrets.token_urlsafe(32)
@@ -427,6 +466,7 @@ def create_auth_router(
             user["username"],
             user["role"],
             csrf_token,
+            tenant_id=user_tenant,
             max_seconds=max_seconds,
             now=now,
         )
@@ -434,7 +474,8 @@ def create_auth_router(
             actor=user["username"],
             action="auth.mfa_success",
             target=user["username"],
-            details={"role": user["role"]},
+            details={"role": user["role"], "tenant_id": user_tenant},
+            tenant_id=user_tenant,
             now=now,
         )
 
@@ -449,6 +490,7 @@ def create_auth_router(
         )
         return {
             "user": {"username": user["username"], "role": user["role"]},
+            "tenant_id": user_tenant,
             "csrf_token": csrf_token,
         }
 
@@ -476,10 +518,14 @@ def create_auth_router(
 
     @router.get("/me", status_code=status.HTTP_200_OK)
     def me(session: dict[str, Any] = Depends(require_session)) -> dict[str, str]:
-        return {
+        payload = {
             "username": session["username"],
             "role": session["role"],
             "csrf_token": session["csrf_token"],
         }
+        tid = str(session.get("tenant_id") or "default")
+        if tid != "default":
+            payload["tenant_id"] = tid
+        return payload
 
     return router

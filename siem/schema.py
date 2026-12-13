@@ -91,6 +91,7 @@ class DeviceInfo(BaseModel):
     id: str = Field(min_length=1)
     hostname: str = Field(min_length=1)
     os: DeviceOS
+    tenant_id: str = Field(default="default", min_length=1)
 
 
 class GroupInfo(BaseModel):
@@ -114,6 +115,7 @@ class ProcessInfo(BaseModel):
 class NormalizedEvent(BaseModel):
     event_id: str = Field(min_length=1)
     schema_version: Literal["1.0"] = "1.0"
+    tenant_id: str = Field(default="default", min_length=1)
     event_time: datetime
     ingest_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     device: DeviceInfo

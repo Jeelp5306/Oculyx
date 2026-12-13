@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import re
+import sqlite3
 from typing import Any
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from siem.auth import (
+    MSSP_ROLES,
     DashboardAPIError,
     UserRole,
     create_auth_router,
@@ -22,6 +24,7 @@ from siem.auth import (
     require_csrf,
     require_roles,
     require_session,
+    resolve_tenant_scope,
 )
 from siem.detection import (
     HEARTBEAT_THRESHOLDS,
@@ -36,6 +39,15 @@ from siem.detection import (
     RuleConditionError,
     RuleStatus,
     replay_rule,
+)
+from siem.intel import (
+    SUPPORTED_PROVIDERS,
+    build_threat_map,
+    encrypt_api_key,
+    parse_assets_csv,
+    parse_iocs_csv,
+    parse_stix_bundle,
+    redact_connector,
 )
 from siem.schema import DeviceOS, NormalizedEvent, Severity, _normalize_utc
 from siem.storage import Storage, compute_device_status
@@ -93,6 +105,69 @@ class RuleTestRequest(BaseModel):
     is_crown_jewel: bool = False
 
 
+class TenantCreateRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=128)
+    grouping_window_minutes: int = Field(default=60, ge=1, le=1440)
+    retention_days: int = Field(default=180, ge=1, le=3650)
+    branding: dict[str, Any] = Field(default_factory=dict)
+
+
+class AssetCreateRequest(BaseModel):
+    hostname: str = Field(min_length=1, max_length=255)
+    ips: list[str] = Field(default_factory=list)
+    owner: str | None = None
+    os: str = "unknown"
+    asset_type: str = "server"
+    environment: str = "prod"
+    criticality: int = Field(default=3, ge=1, le=5)
+    tags: list[str] = Field(default_factory=list)
+    holds_personal_data: bool = False
+    is_known: bool = True
+
+
+class AssetUpdateRequest(BaseModel):
+    hostname: str | None = Field(default=None, min_length=1, max_length=255)
+    ips: list[str] | None = None
+    owner: str | None = None
+    os: str | None = None
+    asset_type: str | None = None
+    environment: str | None = None
+    criticality: int | None = Field(default=None, ge=1, le=5)
+    tags: list[str] | None = None
+    holds_personal_data: bool | None = None
+    is_known: bool | None = None
+
+
+class IOCCreateRequest(BaseModel):
+    indicator_type: str = Field(min_length=1, max_length=32)
+    indicator: str = Field(min_length=1, max_length=512)
+    source: str = Field(default="manual", min_length=1, max_length=128)
+    confidence: int = Field(default=80, ge=0, le=100)
+    tags: list[str] = Field(default_factory=list)
+    ttl_seconds: int = Field(default=86400, ge=60)
+
+
+class ConnectorUpdateRequest(BaseModel):
+    enabled: bool = False
+    api_key: str | None = None
+    clear_api_key: bool = False
+    base_url: str | None = None
+    rate_limit_per_min: int = Field(default=60, ge=1, le=10000)
+    ttl_seconds: int = Field(default=3600, ge=60, le=86400 * 30)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+_MUTATE_ADMIN_ROLES = (UserRole.ADMIN, UserRole.MSSP_ADMIN, UserRole.TENANT_ADMIN)
+_MUTATE_ANALYST_ROLES = (
+    UserRole.ADMIN,
+    UserRole.ANALYST,
+    UserRole.MSSP_ADMIN,
+    UserRole.MSSP_ANALYST,
+    UserRole.TENANT_ADMIN,
+)
+
+
 def _parse_utc_param(raw: str, name: str) -> datetime:
     try:
         return _normalize_utc(raw)
@@ -104,13 +179,15 @@ def _parse_utc_param(raw: str, name: str) -> datetime:
         ) from exc
 
 
-def evaluate_silent_devices(storage: Storage, now: datetime) -> list[Alert]:
+def evaluate_silent_devices(
+    storage: Storage, now: datetime, *, tenant_id: str | None = None
+) -> list[Alert]:
     """Run R008 silence detection for offline devices without an open R008 alert."""
     r008 = storage.get_rule("R008")
     if r008 is None or r008.status not in {RuleStatus.ACTIVE, RuleStatus.TESTING}:
         return []
 
-    existing_alerts = storage.list_alerts()
+    existing_alerts = storage.list_alerts(tenant_id=tenant_id)
     open_r008_devices = {
         a.device_id
         for a in existing_alerts
@@ -118,18 +195,23 @@ def evaluate_silent_devices(storage: Storage, now: datetime) -> list[Alert]:
     }
 
     silent_contexts: list[DeviceContext] = []
-    for dev in storage.list_devices():
+    for dev in storage.list_devices(tenant_id=tenant_id):
         if dev["revoked"] or not dev.get("last_seen") or dev["id"] in open_r008_devices:
             continue
         dtype = DeviceType(dev.get("device_type") or DeviceType.SERVER)
         if (now - _normalize_utc(dev["last_seen"])) > HEARTBEAT_THRESHOLDS[dtype]:
+            dev_tid = str(dev.get("tenant_id") or "default")
+            asset = storage.find_asset_for_device(dev_tid, dev["hostname"])
             silent_contexts.append(
                 DeviceContext(
                     id=dev["id"],
+                    tenant_id=dev_tid,
                     hostname=dev["hostname"],
                     os=DeviceOS(dev["os"]),
                     device_type=dtype,
                     is_crown_jewel=bool(dev["is_crown_jewel"]),
+                    criticality=int(asset["criticality"]) if asset else (4 if dev["is_crown_jewel"] else 3),
+                    holds_personal_data=bool(asset["holds_personal_data"]) if asset else False,
                     last_seen=dev["last_seen"],
                     status="online",
                 )
@@ -176,8 +258,10 @@ def create_dashboard_router(
     def get_stats(
         time_from: str | None = Query(default=None, alias="from"),
         time_to: str | None = Query(default=None, alias="to"),
-        _session: dict[str, Any] = Depends(require_session),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
         now = get_now()
         to_dt = _parse_utc_param(time_to, "to") if time_to is not None else now
         from_dt = (
@@ -191,12 +275,13 @@ def create_dashboard_router(
                 "invalid_request",
                 "'from' timestamp must be less than or equal to 'to'.",
             )
-        return storage.get_stats(time_from=from_dt, time_to=to_dt, now=now)
+        return storage.get_stats(time_from=from_dt, time_to=to_dt, tenant_id=scope_tid, now=now)
 
     @router.get("/events", tags=["events"])
     def search_events(
         time_from: str = Query(alias="from"),
         time_to: str = Query(alias="to"),
+        tenant_id: str | None = None,
         severity: Severity | None = None,
         os: DeviceOS | None = None,
         device_id: str | None = None,
@@ -206,8 +291,9 @@ def create_dashboard_router(
         q: str | None = None,
         limit: int = Query(default=50, ge=1, le=500),
         cursor: str | None = None,
-        _session: dict[str, Any] = Depends(require_session),
+        session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
         from_dt = _parse_utc_param(time_from, "from")
         to_dt = _parse_utc_param(time_to, "to")
         if from_dt > to_dt:
@@ -220,6 +306,7 @@ def create_dashboard_router(
             items, next_cursor = storage.query_events(
                 time_from=from_dt,
                 time_to=to_dt,
+                tenant_id=scope_tid,
                 severity=severity,
                 os=os,
                 device_id=device_id,
@@ -244,9 +331,11 @@ def create_dashboard_router(
     @router.get("/events/{event_id}", tags=["events"])
     def get_event(
         event_id: str,
-        _session: dict[str, Any] = Depends(require_session),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
-        event = storage.get_event(event_id)
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        event = storage.get_event(event_id, tenant_id=scope_tid)
         if event is None:
             raise DashboardAPIError(
                 status.HTTP_404_NOT_FOUND,
@@ -257,13 +346,15 @@ def create_dashboard_router(
 
     @router.get("/alerts", tags=["alerts"])
     def list_alerts(
+        tenant_id: str | None = None,
         severity: Severity | None = None,
         alert_status: AlertStatus | None = Query(default=None, alias="status"),
         device_id: str | None = None,
-        _session: dict[str, Any] = Depends(require_session),
+        session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
         items, counts = storage.query_alerts(
-            severity=severity, status=alert_status, device_id=device_id
+            tenant_id=scope_tid, severity=severity, status=alert_status, device_id=device_id
         )
         return {
             "counts": counts,
@@ -273,17 +364,19 @@ def create_dashboard_router(
     @router.get("/alerts/{alert_id}", tags=["alerts"])
     def get_alert(
         alert_id: str,
-        _session: dict[str, Any] = Depends(require_session),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
-        alert = storage.get_alert(alert_id)
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        alert = storage.get_alert(alert_id, tenant_id=scope_tid)
         if alert is None:
             raise DashboardAPIError(
                 status.HTTP_404_NOT_FOUND,
                 "alert_not_found",
                 f"Alert '{alert_id}' was not found.",
             )
-        rule = storage.get_rule(alert.rule_id)
-        related = storage.get_events_by_ids(alert.event_ids)
+        rule = storage.get_rule(alert.rule_id, tenant_id=alert.tenant_id)
+        related = storage.get_events_by_ids(alert.event_ids, tenant_id=alert.tenant_id)
         return {
             **alert.model_dump(mode="json"),
             "rule": rule.model_dump(mode="json") if rule is not None else None,
@@ -294,13 +387,16 @@ def create_dashboard_router(
     def update_alert(
         alert_id: str,
         body: AlertUpdateRequest,
-        session: dict[str, Any] = Depends(require_roles(UserRole.ADMIN, UserRole.ANALYST)),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
         effective_reason = body.reason if body.reason is not None else body.comment
         try:
             updated = storage.update_alert(
                 alert_id,
+                tenant_id=scope_tid,
                 version=body.version,
                 status=body.status,
                 assignee=body.assignee,
@@ -326,13 +422,15 @@ def create_dashboard_router(
 
     @router.get("/devices", tags=["devices"])
     def list_devices(
-        _session: dict[str, Any] = Depends(require_session),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
         now = get_now()
-        evaluate_silent_devices(storage, now)
-        devices = storage.list_devices()
+        evaluate_silent_devices(storage, now, tenant_id=scope_tid)
+        devices = storage.list_devices(tenant_id=scope_tid)
         recent_counts = storage.count_recent_events_by_device(
-            now - timedelta(minutes=1), now
+            now - timedelta(minutes=1), now, tenant_id=scope_tid
         )
         items: list[dict[str, Any]] = []
         for dev in devices:
@@ -350,11 +448,14 @@ def create_dashboard_router(
     @router.post("/devices/tokens", status_code=status.HTTP_201_CREATED, tags=["devices"])
     def create_device_token(
         body: DeviceTokenRequest = Body(default_factory=DeviceTokenRequest),
-        session: dict[str, Any] = Depends(require_roles(UserRole.ADMIN)),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
         now = get_now()
         token, meta = storage.create_enrolment_token(
+            tenant_id=target_tid,
             ttl_seconds=body.ttl_seconds,
             device_type=body.device_type,
             is_crown_jewel=body.is_crown_jewel,
@@ -366,14 +467,17 @@ def create_dashboard_router(
             action="device.token_created",
             target=None,
             details={
+                "tenant_id": target_tid,
                 "device_type": meta["device_type"],
                 "is_crown_jewel": meta["is_crown_jewel"],
                 "expires_at": meta["expires_at"],
             },
+            tenant_id=target_tid,
             now=now,
         )
         return {
             "token": token,
+            "tenant_id": target_tid,
             "expires_at": meta["expires_at"],
             "device_type": meta["device_type"],
             "is_crown_jewel": meta["is_crown_jewel"],
@@ -381,19 +485,23 @@ def create_dashboard_router(
 
     @router.get("/rules", tags=["rules"])
     def list_rules(
-        _session: dict[str, Any] = Depends(require_session),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
         return {
-            "items": [r.model_dump(mode="json") for r in storage.list_rules()],
+            "items": [r.model_dump(mode="json") for r in storage.list_rules(tenant_id=scope_tid)],
             "rules_version": storage.rules_version,
         }
 
     @router.post("/rules", status_code=status.HTTP_201_CREATED, tags=["rules"])
     def create_rule(
         body: RuleCreateRequest,
-        session: dict[str, Any] = Depends(require_roles(UserRole.ADMIN)),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
         now = get_now()
         rule_id = body.id or f"C-{uuid4().hex[:6].upper()}"
         if storage.get_rule(rule_id) is not None:
@@ -405,6 +513,7 @@ def create_dashboard_router(
         try:
             rule = Rule(
                 id=rule_id,
+                tenant_id=target_tid,
                 title=body.title,
                 version=1,
                 status=body.status,
@@ -431,11 +540,13 @@ def create_dashboard_router(
             action="rule.create",
             target=rule.id,
             details={
+                "tenant_id": target_tid,
                 "title": rule.title,
                 "status": str(rule.status),
                 "severity": str(rule.severity),
                 "rules_version": storage.rules_version,
             },
+            tenant_id=target_tid,
             now=now,
         )
         return rule.model_dump(mode="json")
@@ -444,15 +555,23 @@ def create_dashboard_router(
     def update_rule(
         rule_id: str,
         body: RuleUpdateRequest,
-        session: dict[str, Any] = Depends(require_roles(UserRole.ADMIN)),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
-        existing = storage.get_rule(rule_id)
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        existing = storage.get_rule(rule_id, tenant_id=scope_tid)
         if existing is None:
             raise DashboardAPIError(
                 status.HTTP_404_NOT_FOUND,
                 "rule_not_found",
                 f"Rule '{rule_id}' was not found.",
+            )
+        if session["role"] not in MSSP_ROLES and existing.tenant_id != scope_tid:
+            raise DashboardAPIError(
+                status.HTTP_403_FORBIDDEN,
+                "forbidden",
+                "Cannot modify shared built-in or cross-tenant rule.",
             )
         updates = body.model_dump(exclude_none=True)
         payload = {**existing.model_dump(), **updates, "version": existing.version + 1}
@@ -481,6 +600,7 @@ def create_dashboard_router(
                 "severity": str(updated.severity),
                 "rules_version": storage.rules_version,
             },
+            tenant_id=updated.tenant_id,
             now=now,
         )
         return updated.model_dump(mode="json")
@@ -488,11 +608,13 @@ def create_dashboard_router(
     @router.post("/rules/test", tags=["rules"])
     def test_rule(
         body: RuleTestRequest,
-        _session: dict[str, Any] = Depends(require_roles(UserRole.ADMIN, UserRole.ANALYST)),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
         if body.rule_id is not None:
-            rule_obj = storage.get_rule(body.rule_id)
+            rule_obj = storage.get_rule(body.rule_id, tenant_id=scope_tid)
             if rule_obj is None:
                 raise DashboardAPIError(
                     status.HTTP_404_NOT_FOUND,
@@ -551,17 +673,31 @@ def create_dashboard_router(
     @router.get("/audit", tags=["audit"])
     def list_audit(
         limit: int = Query(default=100, ge=1, le=500),
-        _session: dict[str, Any] = Depends(require_roles(UserRole.ADMIN, UserRole.AUDITOR)),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(
+            require_roles(
+                UserRole.ADMIN,
+                UserRole.AUDITOR,
+                UserRole.MSSP_ADMIN,
+                UserRole.MSSP_ANALYST,
+                UserRole.TENANT_ADMIN,
+            )
+        ),
     ) -> dict[str, Any]:
-        return {"items": storage.list_audit_logs(limit=limit)}
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return {"items": storage.list_audit_logs(limit=limit, tenant_id=scope_tid)}
 
     @router.delete("/devices/{device_id}", tags=["devices"])
     def revoke_device(
         device_id: str,
-        session: dict[str, Any] = Depends(require_roles(UserRole.ADMIN)),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
-        revoked = storage.revoke_device(device_id, actor=session["username"], now=get_now())
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        revoked = storage.revoke_device(
+            device_id, tenant_id=scope_tid, actor=session["username"], now=get_now()
+        )
         if revoked is None:
             raise DashboardAPIError(
                 status.HTTP_404_NOT_FOUND,
@@ -569,6 +705,375 @@ def create_dashboard_router(
                 f"Device '{device_id}' was not found.",
             )
         return {"device": revoked}
+
+    # --- Multi-tenant Management (F4.4) ---
+
+    @router.get("/tenants", tags=["tenants"])
+    def list_tenants(
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        allow_all = session["role"] in {
+            UserRole.ADMIN,
+            UserRole.MSSP_ADMIN,
+            UserRole.MSSP_ANALYST,
+        }
+        tid = None if allow_all else str(session.get("tenant_id") or "default")
+        return {"items": storage.list_tenants_with_usage(tenant_id=tid, now=get_now())}
+
+    @router.post("/tenants", status_code=status.HTTP_201_CREATED, tags=["tenants"])
+    def create_tenant(
+        body: TenantCreateRequest,
+        session: dict[str, Any] = Depends(require_roles(UserRole.ADMIN, UserRole.MSSP_ADMIN)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        now = get_now()
+        try:
+            tenant = storage.create_tenant(
+                body.id,
+                body.name,
+                grouping_window_minutes=body.grouping_window_minutes,
+                retention_days=body.retention_days,
+                branding=body.branding,
+                now=now,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DashboardAPIError(
+                status.HTTP_409_CONFLICT,
+                "tenant_exists",
+                f"Tenant '{body.id}' already exists.",
+            ) from exc
+        storage.append_audit_log(
+            actor=session["username"],
+            action="tenant.create",
+            target=body.id,
+            details={"name": body.name},
+            tenant_id=body.id,
+            now=now,
+        )
+        return tenant
+
+    # --- Asset Inventory & Criticality (F5.3) ---
+
+    @router.get("/assets", tags=["assets"])
+    def list_assets(
+        unknown_only: bool = False,
+        environment: str | None = None,
+        asset_type: str | None = None,
+        min_criticality: int | None = Query(default=None, ge=1, le=5),
+        q: str | None = None,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return {
+            "items": storage.list_assets(
+                tenant_id=scope_tid,
+                unknown_only=unknown_only,
+                environment=environment,
+                asset_type=asset_type,
+                min_criticality=min_criticality,
+                q=q,
+            )
+        }
+
+    @router.post("/assets", status_code=status.HTTP_201_CREATED, tags=["assets"])
+    def create_asset(
+        body: AssetCreateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        asset = storage.upsert_asset(
+            tenant_id=target_tid,
+            hostname=body.hostname,
+            ips=body.ips,
+            owner=body.owner,
+            os=body.os,
+            asset_type=body.asset_type,
+            environment=body.environment,
+            criticality=body.criticality,
+            tags=body.tags,
+            holds_personal_data=body.holds_personal_data,
+            is_known=body.is_known,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="asset.upsert",
+            target=asset["id"],
+            details={"hostname": asset["hostname"], "criticality": asset["criticality"]},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return asset
+
+    @router.post("/assets/import", status_code=status.HTTP_200_OK, tags=["assets"])
+    async def import_assets(
+        request: Request,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        ctype = request.headers.get("content-type", "").lower()
+        csv_text = raw_body
+        if "application/json" in ctype or raw_body.lstrip().startswith("{"):
+            try:
+                import json
+
+                payload = json.loads(raw_body)
+                csv_text = str(payload.get("csv") or "")
+            except Exception as exc:
+                raise DashboardAPIError(
+                    status.HTTP_400_BAD_REQUEST, "invalid_request", "Invalid JSON payload."
+                ) from exc
+        if not csv_text.strip():
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_request", "CSV content cannot be empty."
+            )
+        rows = parse_assets_csv(csv_text)
+        now = get_now()
+        imported = [
+            storage.upsert_asset(tenant_id=target_tid, is_known=True, now=now, **row)
+            for row in rows
+        ]
+        storage.append_audit_log(
+            actor=session["username"],
+            action="asset.import",
+            target=target_tid,
+            details={"imported": len(imported)},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return {"imported": len(imported), "items": imported}
+
+    @router.get("/assets/{asset_id}", tags=["assets"])
+    def get_asset(
+        asset_id: str,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        asset = storage.get_asset(asset_id, tenant_id=scope_tid)
+        if asset is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "asset_not_found",
+                f"Asset '{asset_id}' was not found.",
+            )
+        ctx = storage.get_asset_context_summary(asset)
+        return {**asset, **ctx}
+
+    @router.patch("/assets/{asset_id}", tags=["assets"])
+    def update_asset(
+        asset_id: str,
+        body: AssetUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        now = get_now()
+        updated = storage.update_asset(
+            asset_id,
+            tenant_id=scope_tid,
+            updates=body.model_dump(exclude_none=True),
+            now=now,
+        )
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "asset_not_found",
+                f"Asset '{asset_id}' was not found.",
+            )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="asset.update",
+            target=asset_id,
+            details={"criticality": updated["criticality"], "is_known": updated["is_known"]},
+            tenant_id=updated["tenant_id"],
+            now=now,
+        )
+        return updated
+
+    # --- Threat Intelligence IOCs & Connectors (F5.1) ---
+
+    @router.get("/intel/iocs", tags=["intel"])
+    def list_iocs(
+        indicator_type: str | None = None,
+        source: str | None = None,
+        min_confidence: int | None = Query(default=None, ge=0, le=100),
+        q: str | None = None,
+        active_only: bool = False,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return {
+            "items": storage.list_iocs(
+                tenant_id=scope_tid,
+                indicator_type=indicator_type,
+                source=source,
+                min_confidence=min_confidence,
+                q=q,
+                active_only=active_only,
+                now=get_now(),
+            )
+        }
+
+    @router.post("/intel/iocs", status_code=status.HTTP_201_CREATED, tags=["intel"])
+    def create_ioc(
+        body: IOCCreateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        ioc = storage.upsert_ioc(
+            tenant_id=target_tid,
+            indicator_type=body.indicator_type,
+            indicator=body.indicator,
+            source=body.source,
+            confidence=body.confidence,
+            tags=body.tags,
+            ttl_seconds=body.ttl_seconds,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="intel.ioc_add",
+            target=ioc["id"],
+            details={"indicator": ioc["indicator"], "source": ioc["source"]},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return ioc
+
+    @router.post("/intel/import", status_code=status.HTTP_200_OK, tags=["intel"])
+    async def import_intel(
+        request: Request,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        ctype = request.headers.get("content-type", "").lower()
+        now = get_now()
+        records: list[dict[str, Any]]
+        if "application/json" in ctype or raw_body.lstrip().startswith("{"):
+            import json
+
+            try:
+                payload = json.loads(raw_body)
+            except Exception as exc:
+                raise DashboardAPIError(
+                    status.HTTP_400_BAD_REQUEST, "invalid_request", "Invalid JSON payload."
+                ) from exc
+            fmt = str(payload.get("format") or "").lower()
+            if fmt == "stix" or ("objects" in payload) or ("bundle" in payload):
+                bundle = payload.get("bundle") if isinstance(payload.get("bundle"), dict) else payload
+                try:
+                    records = parse_stix_bundle(
+                        bundle, default_source=str(payload.get("source") or "stix-import")
+                    )
+                except ValueError as exc:
+                    raise DashboardAPIError(
+                        status.HTTP_400_BAD_REQUEST, "invalid_stix", str(exc)
+                    ) from exc
+            else:
+                csv_text = str(payload.get("csv") or "")
+                records = parse_iocs_csv(
+                    csv_text, default_source=str(payload.get("source") or "csv-import")
+                )
+        else:
+            records = parse_iocs_csv(raw_body)
+
+        imported = [storage.upsert_ioc(tenant_id=target_tid, now=now, **rec) for rec in records]
+        storage.append_audit_log(
+            actor=session["username"],
+            action="intel.import",
+            target=target_tid,
+            details={"imported": len(imported)},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return {"imported": len(imported), "items": imported}
+
+    @router.get("/intel/connectors", tags=["intel"])
+    def list_intel_connectors(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        items = [redact_connector(c) for c in storage.list_intel_connectors(tenant_id=scope_tid)]
+        return {"items": items, "supported_providers": sorted(SUPPORTED_PROVIDERS)}
+
+    @router.put("/intel/connectors/{provider}", tags=["intel"])
+    def configure_intel_connector(
+        provider: str,
+        body: ConnectorUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        prov = provider.strip().lower()
+        if prov not in SUPPORTED_PROVIDERS:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_provider",
+                f"Unsupported threat intel provider '{provider}'.",
+            )
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        enc_key = encrypt_api_key(body.api_key) if body.api_key else None
+        saved = storage.upsert_intel_connector(
+            tenant_id=target_tid,
+            provider=prov,
+            enabled=body.enabled,
+            api_key_enc=enc_key,
+            clear_api_key=body.clear_api_key,
+            base_url=body.base_url,
+            rate_limit_per_min=body.rate_limit_per_min,
+            ttl_seconds=body.ttl_seconds,
+            config=body.config,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="intel.connector_update",
+            target=prov,
+            details={"enabled": body.enabled, "has_api_key": bool(saved.get("api_key_enc"))},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return redact_connector(saved)
+
+    # --- Aggregated Geo Attack Map (F5.2) ---
+
+    @router.get("/threat-map", tags=["intel"])
+    def get_threat_map(
+        window: str = Query(default="24h"),
+        severity: Severity | None = None,
+        event_type: str | None = None,
+        demo: bool = False,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return build_threat_map(
+            storage,
+            tenant_id=scope_tid,
+            window=window,
+            severity=severity,
+            event_type=event_type,
+            demo=demo,
+            now=get_now(),
+        )
 
     return router
 

@@ -231,12 +231,12 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
 - Live browser verification via `browser` subagent could not run because Chrome remote debugging (`DevToolsActivePort`) is not enabled on this machine; `US-009` remains `passes: false` until verified in browser.
 ---
 
-## 2026-12-13 - US-010
-- Added Linux and Windows agent setups matching `docs/agent-setup.md`: `agents/linux/enroll.sh` (prompt-or-arg token, `umask 077`, RSA 3072 CSR, `/v1/enroll`), `agents/linux/siem.rules`, `agents/linux/fluent-bit.yaml`, `agents/windows/enroll.ps1` (auditpol + `ProcessCreationIncludeCmdLine_Enabled`, SYSTEM/Administrators ACL, OpenSSL or .NET RSA 3072 CSR), and `agents/windows/fluent-bit.yaml`.
-- Added `siem/adapters.py` (`OpenSearchConfig`, `OpenSearchAdapter` using `httpx` with daily `siem-events-YYYY.MM.DD` indexing by `_id=event_id`, plain-text `multi_match` DSL without `query_string`, and 180-day index retention pruning; `KafkaConfig`, `KafkaEnvelope`, `InMemoryTopicBus`; `PipelineWorker`) and wired optional `OpenSearchAdapter.from_env()` into `siem/agent_api.py` and dual-listener `siem/server.py` (`:8000` + `:8443`), defaulting to SQLite-only local/CI mode when `SIEM_OPENSEARCH_URL` is unset.
-- Added `Dockerfile` and `tests/test_e2e_v1.py` verifying dual-surface E2E enrolment/ingest/alerts/revocation/audit, `A-01`..`A-07`, `S-01`..`S-06`, and `OpenSearchAdapter`/`PipelineWorker` with `httpx.MockTransport`.
-- Updated `README.md` and `AGENTS.md`, and verified `uv run pytest -v` (69 passed) and `frontend/` `npm run build` + `npx tsc --noEmit`.
+## 2026-12-13 - US-011
+- Added server-side multi-tenant isolation (`F4.4`): `tenant_id` column (default `'default'`, with `PRAGMA table_info` migration for existing SQLite DBs) across all core tables + `tenants` table with usage metering (`GET /v1/tenants`, `POST /v1/tenants`), `tenant_id` on `NormalizedEvent`/`Alert`/`Rule`/`DeviceContext`/`DeviceInfo`, and `mssp_admin`/`mssp_analyst`/`tenant_admin`/`tenant_viewer` RBAC (`resolve_tenant_scope`).
+- Added Asset Inventory & Criticality (`F5.3`): `assets` table, CRUD + CSV import (`/v1/assets*`), atomic unknown-asset auto-discovery on `/v1/ingest`, and `adjust_severity_for_asset` (`criticality >= 4` / `holds_personal_data` raising `low->medium->high->critical` while preserving `escalate_crown_jewel` behavior).
+- Created `siem/intel.py` (`F5.1` & `F5.2`): `threat_intel_iocs` + `intel_connectors` (Fernet-encrypted & redacted API keys), pluggable AbuseIPDB/OTX/VirusTotal/MISP connectors with rate limiting & backoff, CSV + STIX 2.1 bundle import (`/v1/intel/import`), `TTLCache` + ingest-time `IntelMatcher` auto-alerting (`IOC-MATCH` naming `source` & `confidence`), and offline `GeoResolver` + `GET /v1/threat-map` (`demo=false` aggregated counts & `demo=true` simulated mode).
+- Added `tests/test_tenants_assets_intel.py` covering legacy SQLite migration, tenant isolation + MSSP metering, asset CSV import + unknown discovery + DC criticality outranking test PC, IOC CSV/STIX + TTL cache + ingest alerting, and threat-map aggregation/demo mode (74 total tests passing via `uv run pytest -v`).
 - **Learnings for future iterations:**
-  - `R006` encoded PowerShell detection requires a >=16-char base64 payload token matching `R006_ENCODED_POWERSHELL_RE`.
-  - Use a lazy ASGI wrapper (`_LazyASGIApp`) for `siem.server:app` so importing `siem.server` in tests does not eagerly create `siem.db` on disk.
+  - Always create SQLite indexes on migrated columns (`event_time_sort`, `tenant_id`) *after* `PRAGMA table_info` + `ALTER TABLE` runs so opening pre-migration DBs succeeds cleanly.
+  - Python 3.14 `ipaddress.IPv4Address.is_private` returns `True` for RFC 5737 documentation blocks (`203.0.113.0/24`, `198.51.100.0/24`, `192.0.2.0/24`); check GeoIP overrides/prefix tables *before* internal-network checks (`10/8`, `172.16/12`, `192.168/16`, loopback, ULA).
 ---

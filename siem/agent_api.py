@@ -25,6 +25,7 @@ from siem.ca import (
     VerifiedClientCert,
 )
 from siem.detection import Alert, DetectionEngine, DeviceContext, DeviceType
+from siem.intel import IntelMatcher
 from siem.normaliser import normalize_batch
 from siem.schema import DeviceInfo, DeviceOS
 from siem.storage import Storage, StorageUnavailableError
@@ -255,6 +256,7 @@ def create_agent_router(
     *,
     clock: Callable[[], datetime] | None = None,
     engine: DetectionEngine | None = None,
+    intel_matcher: IntelMatcher | None = None,
     opensearch: OpenSearchAdapter | None = None,
     rate_limit_max_requests: int = 1000,
     rate_limit_window_seconds: int = 60,
@@ -273,7 +275,9 @@ def create_agent_router(
         )
     else:
         active_engine = engine
+    active_intel = intel_matcher or IntelMatcher()
     synced_rules_version = storage.rules_version
+    synced_intel_version = storage.intel_version
     engine_lock = threading.Lock()
 
     def _enforce_rate_limit(device_id: str, now: datetime) -> None:
@@ -320,7 +324,9 @@ def create_agent_router(
                 "hostname": device["hostname"],
                 "os": device["os"],
                 "cert_serial": issued.serial_number,
+                "tenant_id": device.get("tenant_id", "default"),
             },
+            tenant_id=str(device.get("tenant_id") or "default"),
             now=now,
         )
         return EnrollResponse(
@@ -348,6 +354,7 @@ def create_agent_router(
                 "cert_serial": issued.serial_number,
                 "previous_serial": verified.serial_number,
             },
+            tenant_id=str(verified.device.get("tenant_id") or "default"),
             now=now,
         )
         return EnrollResponse(
@@ -359,7 +366,7 @@ def create_agent_router(
 
     @router.post("/ingest", status_code=status.HTTP_202_ACCEPTED)
     async def ingest_events(request: Request) -> dict[str, int]:
-        nonlocal synced_rules_version
+        nonlocal synced_rules_version, synced_intel_version
         now = get_now()
         verified = require_client_cert(request, storage, ca, now=now)
         _enforce_rate_limit(verified.device_id, now)
@@ -375,17 +382,28 @@ def create_agent_router(
         records = await _read_json_array_body(request)
 
         dev_rec = verified.device
+        tenant_id = str(dev_rec.get("tenant_id") or "default")
+        asset = storage.find_asset_for_device(tenant_id, dev_rec["hostname"])
+        asset_tags = [str(t).lower() for t in (asset.get("tags", []) if asset else [])]
+        is_cj = bool(dev_rec.get("is_crown_jewel", False)) or ("domain-controller" in asset_tags)
+        crit = int(asset["criticality"]) if asset else (4 if is_cj else 3)
+        holds_pii = bool(asset["holds_personal_data"]) if asset else False
+
         device_info = DeviceInfo(
             id=dev_rec["id"],
             hostname=dev_rec["hostname"],
             os=DeviceOS(dev_rec["os"]),
+            tenant_id=tenant_id,
         )
         device_ctx = DeviceContext(
             id=dev_rec["id"],
+            tenant_id=tenant_id,
             hostname=dev_rec["hostname"],
             os=DeviceOS(dev_rec["os"]),
             device_type=DeviceType(dev_rec.get("device_type", "server")),
-            is_crown_jewel=bool(dev_rec.get("is_crown_jewel", False)),
+            is_crown_jewel=is_cj,
+            criticality=crit,
+            holds_personal_data=holds_pii,
             last_seen=dev_rec.get("last_seen"),
             status="revoked" if dev_rec.get("revoked") else "online",
         )
@@ -406,6 +424,10 @@ def create_agent_router(
                         "Storage or queue is temporarily unavailable.",
                     ) from exc
 
+            if storage.intel_version != synced_intel_version:
+                active_intel.cache.clear()
+                synced_intel_version = storage.intel_version
+
             new_event_ids = [
                 ev.event_id for ev in events if not active_engine.has_seen_event(ev.event_id)
             ]
@@ -417,12 +439,38 @@ def create_agent_router(
                 for alert in res.alerts:
                     alerts_by_id[alert.alert_id] = alert
 
+            dedup_events = [res.event for res in results if not res.deduplicated]
+            if dedup_events:
+                ioc_alerts = active_intel.match_events(
+                    storage,
+                    dedup_events,
+                    device_context=device_ctx,
+                    now=now,
+                    existing_alerts=alerts_by_id,
+                )
+                for alert in ioc_alerts:
+                    alerts_by_id[alert.alert_id] = alert
+
+            asset_touch = (
+                {
+                    "tenant_id": tenant_id,
+                    "hostname": dev_rec["hostname"],
+                    "os": str(dev_rec["os"]),
+                    "asset_type": dev_rec.get("device_type", "server"),
+                    "is_crown_jewel": bool(dev_rec.get("is_crown_jewel", False)),
+                }
+                if events
+                else None
+            )
+
             try:
                 storage.persist_ingest_batch(
                     events=events,
                     alerts=list(alerts_by_id.values()),
                     dead_letters=dead_letters,
                     received_at=now,
+                    tenant_id=tenant_id,
+                    asset_touch=asset_touch,
                 )
                 if opensearch is not None and events:
                     opensearch.index_events(events)
@@ -472,6 +520,7 @@ def create_agent_app(
     *,
     clock: Callable[[], datetime] | None = None,
     engine: DetectionEngine | None = None,
+    intel_matcher: IntelMatcher | None = None,
     opensearch: OpenSearchAdapter | None = None,
     rate_limit_max_requests: int = 1000,
     rate_limit_window_seconds: int = 60,
@@ -506,6 +555,7 @@ def create_agent_app(
             authority,
             clock=clock,
             engine=engine,
+            intel_matcher=intel_matcher,
             opensearch=opensearch,
             rate_limit_max_requests=rate_limit_max_requests,
             rate_limit_window_seconds=rate_limit_window_seconds,
