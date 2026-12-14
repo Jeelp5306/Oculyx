@@ -25,6 +25,7 @@ from siem.ca import (
     InvalidCSRError,
     VerifiedClientCert,
 )
+from siem.compliance import auto_flag_dpdp_breaches
 from siem.detection import Alert, DetectionEngine, DeviceContext, DeviceType
 from siem.incidents import group_alerts_into_incidents
 from siem.intel import IntelMatcher
@@ -481,6 +482,14 @@ def create_agent_router(
                         events=events,
                         now=now,
                     )
+                    if holds_pii:
+                        auto_flag_dpdp_breaches(
+                            storage,
+                            list(alerts_by_id.values()),
+                            tenant_id=tenant_id,
+                            hostname=dev_rec["hostname"],
+                            now=now,
+                        )
                 if dedup_events:
                     evaluate_baselines(
                         storage,

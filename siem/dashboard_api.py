@@ -40,6 +40,24 @@ from siem.cases import (
     generate_case_report,
     update_case_record,
 )
+from siem.compliance import (
+    ComplianceValidationError,
+    build_certin_checklist,
+    build_certin_summary,
+    build_dpdp_summary,
+    build_system_health,
+    create_dpdp_breach_record,
+    create_dpdp_consent_record,
+    enforce_tenant_retention,
+    export_dpdp_readiness,
+    generate_certin_incident_report,
+    get_retention_status,
+    get_setup_wizard_state,
+    update_dpdp_breach_record,
+    update_dpdp_consent_record,
+    update_retention_config,
+    update_setup_wizard_state,
+)
 from siem.notifier import (
     NotificationAuthError,
     NotificationValidationError,
@@ -268,6 +286,7 @@ class AssetCreateRequest(BaseModel):
     criticality: int = Field(default=3, ge=1, le=5)
     tags: list[str] = Field(default_factory=list)
     holds_personal_data: bool = False
+    dpdp_metadata: dict[str, Any] = Field(default_factory=dict)
     is_known: bool = True
 
 
@@ -281,6 +300,7 @@ class AssetUpdateRequest(BaseModel):
     criticality: int | None = Field(default=None, ge=1, le=5)
     tags: list[str] | None = None
     holds_personal_data: bool | None = None
+    dpdp_metadata: dict[str, Any] | None = None
     is_known: bool | None = None
 
 
@@ -402,6 +422,65 @@ class NotificationSendRequest(BaseModel):
     throttle_max_count: int | None = Field(default=None, ge=1, le=1000)
     throttle_window_seconds: int | None = Field(default=None, ge=1, le=86400)
     link: str | None = None
+
+
+class DPDPBreachCreateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=256)
+    description: str = ""
+    severity: str | None = None
+    alert_id: str | None = None
+    incident_id: str | None = None
+    case_id: str | None = None
+    affected_assets: list[str] = Field(default_factory=list)
+    data_categories: list[str] = Field(default_factory=list)
+    affected_principals_count: int = Field(default=0, ge=0)
+    detected_at: str | None = None
+    certin_hours: int | None = Field(default=None, ge=1, le=720)
+    dpb_hours: int | None = Field(default=None, ge=1, le=8760)
+    principals_hours: int | None = Field(default=None, ge=1, le=8760)
+    notes: str = ""
+
+
+class DPDPBreachUpdateRequest(BaseModel):
+    status: str | None = None
+    severity: str | None = None
+    affected_assets: list[str] | None = None
+    data_categories: list[str] | None = None
+    affected_principals_count: int | None = Field(default=None, ge=0)
+    certin_hours: int | None = Field(default=None, ge=1, le=720)
+    dpb_hours: int | None = Field(default=None, ge=1, le=8760)
+    principals_hours: int | None = Field(default=None, ge=1, le=8760)
+    notes: str | None = None
+
+
+class DPDPConsentCreateRequest(BaseModel):
+    principal_ref: str = Field(min_length=1, max_length=256)
+    request_type: str = Field(min_length=1, max_length=32)
+    purpose: str = ""
+    details: str = ""
+    due_days: int = Field(default=30, ge=1, le=365)
+
+
+class DPDPConsentUpdateRequest(BaseModel):
+    id: str | None = None
+    status: str | None = None
+    details: str | None = None
+
+
+class RetentionUpdateRequest(BaseModel):
+    retention_days: int = Field(ge=1, le=3650)
+    hot_days: int | None = Field(default=None, ge=0, le=3650)
+    warm_days: int | None = Field(default=None, ge=0, le=3650)
+    archive_enabled: bool = False
+
+
+class SetupWizardUpdateRequest(BaseModel):
+    completed: bool | None = None
+    current_step: int | None = Field(default=None, ge=1, le=10)
+    steps: dict[str, Any] | None = None
+    selected_sources: list[str] | None = None
+    fiduciary: dict[str, Any] | None = None
+    retention_days: int | None = Field(default=None, ge=1, le=3650)
 
 
 _MUTATE_ADMIN_ROLES = (UserRole.ADMIN, UserRole.MSSP_ADMIN, UserRole.TENANT_ADMIN)
@@ -1454,6 +1533,7 @@ def create_dashboard_router(
             criticality=body.criticality,
             tags=body.tags,
             holds_personal_data=body.holds_personal_data,
+            dpdp_metadata=body.dpdp_metadata,
             is_known=body.is_known,
             now=now,
         )
@@ -2830,6 +2910,398 @@ def create_dashboard_router(
         except NotificationValidationError as exc:
             raise DashboardAPIError(
                 status.HTTP_404_NOT_FOUND, "notification_target_not_found", str(exc)
+            ) from exc
+
+    # --- India Compliance (DPDP & CERT-In), Health & First-Run Setup Wizard (US-016) ---
+
+    @router.get("/compliance/dpdp/summary", tags=["compliance"])
+    def dpdp_summary_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return build_dpdp_summary(storage, tenant_id=scope_tid, now=get_now())
+
+    @router.get("/compliance/dpdp/breaches", tags=["compliance"])
+    def list_dpdp_breaches_endpoint(
+        breach_status: str | None = Query(default=None, alias="status"),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        now = get_now()
+        from siem.compliance import _enrich_breach
+
+        items = [
+            _enrich_breach(b, now)
+            for b in storage.list_dpdp_breaches(tenant_id=scope_tid, status=breach_status)
+        ]
+        return {"items": items}
+
+    @router.post(
+        "/compliance/dpdp/breaches",
+        status_code=status.HTTP_201_CREATED,
+        tags=["compliance"],
+    )
+    def create_dpdp_breach_endpoint(
+        body: DPDPBreachCreateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        try:
+            return create_dpdp_breach_record(
+                storage,
+                tenant_id=target_tid,
+                title=body.title,
+                description=body.description,
+                severity=body.severity,
+                alert_id=body.alert_id,
+                incident_id=body.incident_id,
+                case_id=body.case_id,
+                affected_assets=body.affected_assets,
+                data_categories=body.data_categories,
+                affected_principals_count=body.affected_principals_count,
+                detected_at=body.detected_at,
+                certin_hours=body.certin_hours,
+                dpb_hours=body.dpb_hours,
+                principals_hours=body.principals_hours,
+                notes=body.notes,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except ComplianceValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_breach_request", str(exc)
+            ) from exc
+
+    @router.patch("/compliance/dpdp/breaches/{breach_id}", tags=["compliance"])
+    def update_dpdp_breach_endpoint(
+        breach_id: str,
+        body: DPDPBreachUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            updated = update_dpdp_breach_record(
+                storage,
+                breach_id,
+                tenant_id=scope_tid,
+                status_value=body.status,
+                severity=body.severity,
+                affected_assets=body.affected_assets,
+                data_categories=body.data_categories,
+                affected_principals_count=body.affected_principals_count,
+                certin_hours=body.certin_hours,
+                dpb_hours=body.dpb_hours,
+                principals_hours=body.principals_hours,
+                notes=body.notes,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except ComplianceValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_breach_update", str(exc)
+            ) from exc
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "dpdp_breach_not_found",
+                f"DPDP breach '{breach_id}' was not found.",
+            )
+        return updated
+
+    @router.get("/compliance/dpdp/consents", tags=["compliance"])
+    def list_dpdp_consents_endpoint(
+        consent_status: str | None = Query(default=None, alias="status"),
+        request_type: str | None = None,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        now = get_now()
+        from siem.compliance import _enrich_consent
+
+        items = [
+            _enrich_consent(c, now)
+            for c in storage.list_dpdp_consents(
+                tenant_id=scope_tid, status=consent_status, request_type=request_type
+            )
+        ]
+        return {"items": items}
+
+    @router.post(
+        "/compliance/dpdp/consents",
+        status_code=status.HTTP_201_CREATED,
+        tags=["compliance"],
+    )
+    def create_dpdp_consent_endpoint(
+        body: DPDPConsentCreateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        try:
+            return create_dpdp_consent_record(
+                storage,
+                tenant_id=target_tid,
+                principal_ref=body.principal_ref,
+                request_type=body.request_type,
+                purpose=body.purpose,
+                details=body.details,
+                due_days=body.due_days,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except ComplianceValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_consent_request", str(exc)
+            ) from exc
+
+    def _patch_dpdp_consent(
+        request_id: str,
+        body: DPDPConsentUpdateRequest,
+        tenant_id: str | None,
+        session: dict[str, Any],
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            updated = update_dpdp_consent_record(
+                storage,
+                request_id,
+                tenant_id=scope_tid,
+                status_value=body.status,
+                details=body.details,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except ComplianceValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_consent_update", str(exc)
+            ) from exc
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "dpdp_consent_not_found",
+                f"DPDP consent/rights request '{request_id}' was not found.",
+            )
+        return updated
+
+    @router.patch("/compliance/dpdp/consents", tags=["compliance"])
+    def update_dpdp_consent_body_endpoint(
+        body: DPDPConsentUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        if not body.id:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_consent_update",
+                "Consent request 'id' is required.",
+            )
+        return _patch_dpdp_consent(body.id, body, tenant_id, session)
+
+    @router.patch("/compliance/dpdp/consents/{request_id}", tags=["compliance"])
+    def update_dpdp_consent_endpoint(
+        request_id: str,
+        body: DPDPConsentUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        return _patch_dpdp_consent(request_id, body, tenant_id, session)
+
+    @router.get("/compliance/dpdp/export", tags=["compliance"])
+    def export_dpdp_endpoint(
+        format: str = Query(default="json"),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> Any:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            content, media_type, filename = export_dpdp_readiness(
+                storage, tenant_id=scope_tid, report_format=format, now=get_now()
+            )
+        except ComplianceValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_export_format", str(exc)
+            ) from exc
+        if isinstance(content, dict):
+            return content
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @router.get("/compliance/certin/summary", tags=["compliance"])
+    def certin_summary_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return build_certin_summary(storage, tenant_id=scope_tid, now=get_now())
+
+    @router.get("/compliance/certin/checklist", tags=["compliance"])
+    def certin_checklist_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return build_certin_checklist(storage, tenant_id=scope_tid, now=get_now())
+
+    @router.get("/compliance/certin/report/{target_id}", tags=["compliance"])
+    def certin_report_endpoint(
+        target_id: str,
+        format: str = Query(default="json"),
+        category: str | None = None,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> Any:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            rendered = generate_certin_incident_report(
+                storage,
+                target_id,
+                tenant_id=scope_tid,
+                category=category,
+                report_format=format,
+                now=get_now(),
+            )
+        except ComplianceValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_certin_report", str(exc)
+            ) from exc
+        if rendered is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "certin_target_not_found",
+                f"Incident, breach, or case '{target_id}' was not found.",
+            )
+        content, media_type, filename = rendered
+        if isinstance(content, dict):
+            return content
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @router.get("/compliance/certin/audit-proof", tags=["compliance"])
+    def certin_audit_proof_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        proof = storage.verify_audit_log_chain(tenant_id=scope_tid)
+        return {
+            **proof,
+            "tenant_id": scope_tid or "all",
+            "verified_at": get_now().isoformat().replace("+00:00", "Z"),
+        }
+
+    @router.get("/compliance/retention", tags=["compliance"])
+    def get_retention_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id) or str(
+            session.get("tenant_id") or "default"
+        )
+        return get_retention_status(storage, tenant_id=scope_tid, now=get_now())
+
+    @router.put("/compliance/retention", tags=["compliance"])
+    def update_retention_endpoint(
+        body: RetentionUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        try:
+            return update_retention_config(
+                storage,
+                tenant_id=target_tid,
+                retention_days=body.retention_days,
+                hot_days=body.hot_days,
+                warm_days=body.warm_days,
+                archive_enabled=body.archive_enabled,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except ComplianceValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_retention_policy", str(exc)
+            ) from exc
+
+    @router.post("/compliance/retention/enforce", tags=["compliance"])
+    def enforce_retention_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        return enforce_tenant_retention(
+            storage,
+            tenant_id=target_tid,
+            actor=session["username"],
+            now=get_now(),
+        )
+
+    @router.get("/system/health", tags=["health"])
+    def system_health_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return build_system_health(storage, tenant_id=scope_tid, now=get_now())
+
+    @router.get("/setup/wizard", tags=["setup"])
+    def get_setup_wizard_endpoint(
+        request: Request,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id) or str(
+            session.get("tenant_id") or "default"
+        )
+        base_url = str(request.base_url).rstrip("/")
+        return get_setup_wizard_state(
+            storage, tenant_id=scope_tid, base_url=base_url, now=get_now()
+        )
+
+    @router.post("/setup/wizard", tags=["setup"])
+    def update_setup_wizard_endpoint(
+        request: Request,
+        body: SetupWizardUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        base_url = str(request.base_url).rstrip("/")
+        try:
+            return update_setup_wizard_state(
+                storage,
+                tenant_id=target_tid,
+                completed=body.completed,
+                current_step=body.current_step,
+                steps=body.steps,
+                selected_sources=body.selected_sources,
+                fiduciary=body.fiduciary,
+                retention_days=body.retention_days,
+                actor=session["username"],
+                base_url=base_url,
+                now=get_now(),
+            )
+        except ComplianceValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_setup_wizard", str(exc)
             ) from exc
 
     return router

@@ -9,6 +9,7 @@ import os
 import secrets
 import sqlite3
 import threading
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -68,6 +69,33 @@ _SENSITIVE_DETAIL_KEYS = frozenset(
 def hash_token(token: str) -> str:
     """Return SHA-256 hex digest of a secret token."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def compute_audit_entry_hash(
+    *,
+    row_id: int,
+    tenant_id: str,
+    timestamp: str,
+    actor: str,
+    action: str,
+    target: str | None,
+    details_json: str,
+    prev_hash: str,
+) -> str:
+    """Compute canonical SHA-256 hash for an append-only audit log entry."""
+    payload = {
+        "id": int(row_id),
+        "tenant_id": tenant_id,
+        "ts": timestamp,
+        "actor": actor,
+        "action": action,
+        "target_type": "",
+        "target_id": target or "",
+        "details_json": details_json,
+        "prev_hash": prev_hash,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _utc_now(now: datetime | None = None) -> datetime:
@@ -273,7 +301,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     actor TEXT NOT NULL,
     action TEXT NOT NULL,
     target TEXT,
-    details_json TEXT NOT NULL DEFAULT '{}'
+    details_json TEXT NOT NULL DEFAULT '{}',
+    prev_hash TEXT NOT NULL DEFAULT '',
+    entry_hash TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TRIGGER IF NOT EXISTS audit_logs_no_update
@@ -310,6 +340,7 @@ CREATE TABLE IF NOT EXISTS assets (
     criticality INTEGER NOT NULL DEFAULT 3,
     tags_json TEXT NOT NULL DEFAULT '[]',
     holds_personal_data INTEGER NOT NULL DEFAULT 0,
+    dpdp_metadata_json TEXT NOT NULL DEFAULT '{}',
     is_known INTEGER NOT NULL DEFAULT 1,
     first_seen TEXT NOT NULL,
     last_seen TEXT NOT NULL
@@ -573,6 +604,73 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notif_deliveries_dedup ON notification_deliveries(tenant_id, channel_id, dedup_key, created_at);
+
+CREATE TABLE IF NOT EXISTS dpdp_breaches (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'detected',
+    severity TEXT NOT NULL DEFAULT 'high',
+    source_type TEXT NOT NULL DEFAULT 'manual',
+    source_id TEXT,
+    affected_assets_json TEXT NOT NULL DEFAULT '[]',
+    data_categories_json TEXT NOT NULL DEFAULT '[]',
+    affected_principals_count INTEGER NOT NULL DEFAULT 0,
+    detected_at TEXT NOT NULL,
+    certin_deadline_at TEXT NOT NULL,
+    dpb_deadline_at TEXT NOT NULL,
+    principals_deadline_at TEXT NOT NULL,
+    board_notified_at TEXT,
+    principals_notified_at TEXT,
+    closed_at TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dpdp_breaches_tenant ON dpdp_breaches(tenant_id, detected_at DESC);
+
+CREATE TABLE IF NOT EXISTS dpdp_consents (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    principal_ref TEXT NOT NULL,
+    request_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    purpose TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT '',
+    due_at TEXT NOT NULL,
+    fulfilled_at TEXT,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dpdp_consents_tenant ON dpdp_consents(tenant_id, due_at ASC);
+
+CREATE TABLE IF NOT EXISTS retention_policies (
+    tenant_id TEXT PRIMARY KEY,
+    retention_days INTEGER NOT NULL DEFAULT 180,
+    hot_days INTEGER NOT NULL DEFAULT 30,
+    warm_days INTEGER NOT NULL DEFAULT 150,
+    archive_enabled INTEGER NOT NULL DEFAULT 0,
+    last_enforced_at TEXT,
+    last_pruned_count INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT NOT NULL DEFAULT 'system',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS setup_state (
+    tenant_id TEXT PRIMARY KEY,
+    completed INTEGER NOT NULL DEFAULT 0,
+    current_step INTEGER NOT NULL DEFAULT 1,
+    steps_json TEXT NOT NULL DEFAULT '{}',
+    selected_sources_json TEXT NOT NULL DEFAULT '[]',
+    fiduciary_json TEXT NOT NULL DEFAULT '{}',
+    updated_by TEXT NOT NULL DEFAULT 'system',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -647,6 +745,26 @@ class Storage:
                 self._conn.execute(
                     "ALTER TABLE events ADD COLUMN raw TEXT NOT NULL DEFAULT ''"
                 )
+            audit_cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(audit_logs)").fetchall()
+            }
+            if "prev_hash" not in audit_cols:
+                self._conn.execute(
+                    "ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"
+                )
+            if "entry_hash" not in audit_cols:
+                self._conn.execute(
+                    "ALTER TABLE audit_logs ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''"
+                )
+            asset_cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(assets)").fetchall()
+            }
+            if "dpdp_metadata_json" not in asset_cols:
+                self._conn.execute(
+                    "ALTER TABLE assets ADD COLUMN dpdp_metadata_json TEXT NOT NULL DEFAULT '{}'"
+                )
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_events_sort_time ON events(event_time_sort DESC, event_id DESC)"
             )
@@ -662,6 +780,14 @@ class Storage:
                 INSERT OR IGNORE INTO tenants
                     (id, name, grouping_window_minutes, retention_days, branding_json, created_at)
                 VALUES ('default', 'Default Tenant', 60, 180, '{}', ?)
+                """,
+                (now_iso,),
+            )
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO retention_policies
+                    (tenant_id, retention_days, hot_days, warm_days, archive_enabled, updated_by, updated_at)
+                VALUES ('default', 180, 30, 150, 0, 'system', ?)
                 """,
                 (now_iso,),
             )
@@ -749,6 +875,20 @@ class Storage:
                     grouping_window_minutes,
                     retention_days,
                     json.dumps(branding or {}),
+                    ts_iso,
+                ),
+            )
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO retention_policies
+                    (tenant_id, retention_days, hot_days, warm_days, archive_enabled, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, 0, 'system', ?)
+                """,
+                (
+                    tenant_id,
+                    int(retention_days),
+                    min(30, int(retention_days)),
+                    max(0, int(retention_days) - min(30, int(retention_days))),
                     ts_iso,
                 ),
             )
@@ -860,6 +1000,25 @@ class Storage:
                     tenant_id,
                 ),
             )
+            if retention_days is not None:
+                now_iso = _format_utc_iso(_utc_now())
+                self._conn.execute(
+                    """
+                    INSERT INTO retention_policies
+                        (tenant_id, retention_days, hot_days, warm_days, archive_enabled, updated_by, updated_at)
+                    VALUES (?, ?, ?, ?, 0, 'system', ?)
+                    ON CONFLICT(tenant_id) DO UPDATE SET
+                        retention_days = excluded.retention_days,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        tenant_id,
+                        int(retention_days),
+                        min(30, int(retention_days)),
+                        max(0, int(retention_days) - min(30, int(retention_days))),
+                        now_iso,
+                    ),
+                )
             self._conn.commit()
             updated = self._conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
             return self._row_to_tenant(updated)
@@ -2017,12 +2176,37 @@ class Storage:
         details: dict[str, Any] | None = None,
         tenant_id: str = "default",
     ) -> int:
+        details_json = json.dumps(_sanitize_details(details))
+        last_row = self._conn.execute(
+            "SELECT id, entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        seq_row = self._conn.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'audit_logs'"
+        ).fetchone()
+        max_id = int(last_row["id"]) if last_row is not None else 0
+        seq_id = int(seq_row["seq"]) if seq_row is not None else 0
+        next_id = max(max_id, seq_id) + 1
+        prev_hash = str(last_row["entry_hash"] or "") if last_row is not None else "GENESIS"
+        if last_row is not None and not prev_hash:
+            prev_hash = "GENESIS"
+        entry_hash = compute_audit_entry_hash(
+            row_id=next_id,
+            tenant_id=tenant_id,
+            timestamp=ts_iso,
+            actor=actor,
+            action=action,
+            target=target,
+            details_json=details_json,
+            prev_hash=prev_hash,
+        )
         cur = self._conn.execute(
             """
-            INSERT INTO audit_logs (tenant_id, timestamp, actor, action, target, details_json)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO audit_logs (
+                id, tenant_id, timestamp, actor, action, target, details_json, prev_hash, entry_hash
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (tenant_id, ts_iso, actor, action, target, json.dumps(_sanitize_details(details))),
+            (next_id, tenant_id, ts_iso, actor, action, target, details_json, prev_hash, entry_hash),
         )
         return int(cur.lastrowid)
 
@@ -2036,7 +2220,7 @@ class Storage:
         tenant_id: str = "default",
         now: datetime | None = None,
     ) -> int:
-        """Append an immutable audit log record (redacting secret keys if present)."""
+        """Append an immutable hash-chained audit log record (redacting secret keys if present)."""
         ts_iso = _format_utc_iso(_utc_now(now))
         with self._lock:
             row_id = self._append_audit_locked(
@@ -2072,9 +2256,82 @@ class Storage:
                 "action": r["action"],
                 "target": r["target"],
                 "details": json.loads(r["details_json"]),
+                "prev_hash": str(r["prev_hash"] or ""),
+                "entry_hash": str(r["entry_hash"] or ""),
             }
             for r in rows
         ]
+
+    def verify_audit_log_chain(self, *, tenant_id: str | None = None) -> dict[str, Any]:
+        """Verify SHA-256 hash chaining across audit_logs and pinpoint any tampered row IDs."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM audit_logs ORDER BY id ASC"
+            ).fetchall()
+            trig_rows = self._conn.execute(
+                """
+                SELECT name FROM sqlite_master
+                WHERE type = 'trigger' AND name IN ('audit_logs_no_update', 'audit_logs_no_delete')
+                """
+            ).fetchall()
+        triggers_present = len(trig_rows) == 2
+
+        expected_prev = "GENESIS"
+        tampered_ids: list[int] = []
+        broken_links: list[dict[str, Any]] = []
+        tenant_entries = 0
+        head_hash: str | None = None
+
+        for row in rows:
+            rid = int(row["id"])
+            row_tid = str(row["tenant_id"] or "default")
+            if tenant_id is None or row_tid == tenant_id:
+                tenant_entries += 1
+            stored_prev = str(row["prev_hash"] or "")
+            stored_hash = str(row["entry_hash"] or "")
+            computed_hash = compute_audit_entry_hash(
+                row_id=rid,
+                tenant_id=row_tid,
+                timestamp=str(row["timestamp"]),
+                actor=str(row["actor"]),
+                action=str(row["action"]),
+                target=row["target"],
+                details_json=str(row["details_json"]),
+                prev_hash=stored_prev,
+            )
+            if stored_prev != expected_prev:
+                tampered_ids.append(rid)
+                broken_links.append(
+                    {
+                        "id": rid,
+                        "reason": "chain_link_mismatch",
+                        "expected_prev_hash": expected_prev,
+                        "stored_prev_hash": stored_prev,
+                    }
+                )
+            if not stored_hash or stored_hash != computed_hash:
+                tampered_ids.append(rid)
+                broken_links.append(
+                    {
+                        "id": rid,
+                        "reason": "hash_mismatch",
+                        "expected_hash": computed_hash,
+                        "stored_hash": stored_hash,
+                    }
+                )
+            expected_prev = stored_hash or computed_hash
+            head_hash = stored_hash or None
+
+        return {
+            "valid": len(broken_links) == 0,
+            "checked_entries": len(rows),
+            "tenant_entries": tenant_entries,
+            "genesis_hash": "GENESIS",
+            "head_hash": head_hash,
+            "tampered_ids": sorted(set(tampered_ids)),
+            "broken_links": broken_links,
+            "triggers_present": triggers_present,
+        }
 
     # --- Dead-letter queue ---
 
@@ -2184,6 +2441,7 @@ class Storage:
 
     @staticmethod
     def _row_to_asset(row: sqlite3.Row) -> dict[str, Any]:
+        raw_meta = row["dpdp_metadata_json"] if "dpdp_metadata_json" in row.keys() else "{}"
         return {
             "id": row["id"],
             "tenant_id": row["tenant_id"],
@@ -2196,6 +2454,7 @@ class Storage:
             "criticality": int(row["criticality"]),
             "tags": json.loads(row["tags_json"] or "[]"),
             "holds_personal_data": bool(row["holds_personal_data"]),
+            "dpdp_metadata": json.loads(raw_meta or "{}"),
             "is_known": bool(row["is_known"]),
             "first_seen": row["first_seen"],
             "last_seen": row["last_seen"],
@@ -2267,6 +2526,7 @@ class Storage:
         criticality: int = 3,
         tags: Sequence[str] | None = None,
         holds_personal_data: bool = False,
+        dpdp_metadata: dict[str, Any] | None = None,
         is_known: bool = True,
         asset_id: str | None = None,
         now: datetime | None = None,
@@ -2279,6 +2539,7 @@ class Storage:
             or any(t.lower() in {"personal-data", "pii", "dpdp"} for t in clean_tags)
         )
         crit = max(1, min(5, int(criticality)))
+        meta_json = json.dumps(dpdp_metadata or {})
         with self._lock:
             existing = self._conn.execute(
                 "SELECT * FROM assets WHERE tenant_id = ? AND LOWER(hostname) = LOWER(?)",
@@ -2286,12 +2547,17 @@ class Storage:
             ).fetchone()
             if existing is not None:
                 aid = existing["id"]
+                resolved_meta = (
+                    meta_json
+                    if dpdp_metadata is not None
+                    else str(existing["dpdp_metadata_json"] or "{}")
+                )
                 self._conn.execute(
                     """
                     UPDATE assets
                     SET hostname = ?, ips_json = ?, owner = ?, os = ?, asset_type = ?,
                         environment = ?, criticality = ?, tags_json = ?,
-                        holds_personal_data = ?, is_known = ?, last_seen = ?
+                        holds_personal_data = ?, dpdp_metadata_json = ?, is_known = ?, last_seen = ?
                     WHERE id = ?
                     """,
                     (
@@ -2304,6 +2570,7 @@ class Storage:
                         crit,
                         json.dumps(clean_tags),
                         1 if has_pii else 0,
+                        resolved_meta,
                         1 if is_known else 0,
                         ts_iso,
                         aid,
@@ -2315,8 +2582,8 @@ class Storage:
                     """
                     INSERT INTO assets (
                         id, tenant_id, hostname, ips_json, owner, os, asset_type, environment,
-                        criticality, tags_json, holds_personal_data, is_known, first_seen, last_seen
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        criticality, tags_json, holds_personal_data, dpdp_metadata_json, is_known, first_seen, last_seen
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         aid,
@@ -2330,6 +2597,7 @@ class Storage:
                         crit,
                         json.dumps(clean_tags),
                         1 if has_pii else 0,
+                        meta_json,
                         1 if is_known else 0,
                         ts_iso,
                         ts_iso,
@@ -2420,7 +2688,7 @@ class Storage:
                 UPDATE assets
                 SET hostname = ?, ips_json = ?, owner = ?, os = ?, asset_type = ?,
                     environment = ?, criticality = ?, tags_json = ?,
-                    holds_personal_data = ?, is_known = ?, last_seen = ?
+                    holds_personal_data = ?, dpdp_metadata_json = ?, is_known = ?, last_seen = ?
                 WHERE id = ?
                 """,
                 (
@@ -2433,6 +2701,7 @@ class Storage:
                     crit,
                     json.dumps(tags),
                     1 if has_pii else 0,
+                    json.dumps(merged.get("dpdp_metadata") or {}),
                     1 if merged["is_known"] else 0,
                     ts_iso,
                     asset_id,
@@ -4531,3 +4800,713 @@ class Storage:
                 tuple(params),
             ).fetchall()
         return [self._row_to_notification_delivery(r) for r in rows]
+
+    # --- Compliance (DPDP, CERT-In), Retention, Setup Wizard & System Health (US-016) ---
+
+    @staticmethod
+    def _row_to_dpdp_breach(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "title": str(row["title"]),
+            "description": str(row["description"]),
+            "status": str(row["status"]),
+            "severity": str(row["severity"]),
+            "source_type": str(row["source_type"]),
+            "source_id": row["source_id"],
+            "affected_assets": json.loads(row["affected_assets_json"] or "[]"),
+            "data_categories": json.loads(row["data_categories_json"] or "[]"),
+            "affected_principals_count": int(row["affected_principals_count"]),
+            "detected_at": str(row["detected_at"]),
+            "certin_deadline_at": str(row["certin_deadline_at"]),
+            "dpb_deadline_at": str(row["dpb_deadline_at"]),
+            "principals_deadline_at": str(row["principals_deadline_at"]),
+            "board_notified_at": row["board_notified_at"],
+            "principals_notified_at": row["principals_notified_at"],
+            "closed_at": row["closed_at"],
+            "notes": str(row["notes"]),
+            "created_by": str(row["created_by"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def create_or_get_dpdp_breach_for_source(
+        self,
+        *,
+        tenant_id: str,
+        source_type: str,
+        source_id: str | None,
+        title: str,
+        description: str = "",
+        severity: str = "high",
+        affected_assets: Sequence[str] | None = None,
+        data_categories: Sequence[str] | None = None,
+        affected_principals_count: int = 0,
+        detected_at: str,
+        certin_deadline_at: str,
+        dpb_deadline_at: str,
+        principals_deadline_at: str,
+        notes: str = "",
+        created_by: str = "system",
+        now: datetime | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            if source_id:
+                existing = self._conn.execute(
+                    """
+                    SELECT * FROM dpdp_breaches
+                    WHERE tenant_id = ? AND source_type = ? AND source_id = ?
+                    """,
+                    (tenant_id, source_type, source_id),
+                ).fetchone()
+                if existing is not None:
+                    return self._row_to_dpdp_breach(existing), False
+            bid = f"breach-{uuid4().hex[:12]}"
+            self._conn.execute(
+                """
+                INSERT INTO dpdp_breaches (
+                    id, tenant_id, title, description, status, severity,
+                    source_type, source_id, affected_assets_json, data_categories_json,
+                    affected_principals_count, detected_at, certin_deadline_at,
+                    dpb_deadline_at, principals_deadline_at, notes, created_by,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, 'detected', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    bid,
+                    tenant_id,
+                    title,
+                    description,
+                    severity,
+                    source_type,
+                    source_id,
+                    json.dumps(list(affected_assets or [])),
+                    json.dumps(list(data_categories or [])),
+                    max(0, int(affected_principals_count)),
+                    detected_at,
+                    certin_deadline_at,
+                    dpb_deadline_at,
+                    principals_deadline_at,
+                    notes,
+                    created_by,
+                    ts_iso,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM dpdp_breaches WHERE id = ?", (bid,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_dpdp_breach(row), True
+
+    def get_dpdp_breach(
+        self, breach_id: str, *, tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM dpdp_breaches WHERE id = ? AND tenant_id = ?",
+                    (breach_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM dpdp_breaches WHERE id = ?", (breach_id,)
+                ).fetchone()
+        return self._row_to_dpdp_breach(row) if row is not None else None
+
+    def list_dpdp_breaches(
+        self, *, tenant_id: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM dpdp_breaches {where_sql} ORDER BY detected_at DESC",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_dpdp_breach(r) for r in rows]
+
+    def update_dpdp_breach(
+        self,
+        breach_id: str,
+        *,
+        tenant_id: str | None = None,
+        updates: dict[str, Any],
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM dpdp_breaches WHERE id = ? AND tenant_id = ?",
+                    (breach_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM dpdp_breaches WHERE id = ?", (breach_id,)
+                ).fetchone()
+            if row is None:
+                return None
+            current = self._row_to_dpdp_breach(row)
+            merged = {**current, **{k: v for k, v in updates.items() if v is not None}}
+            self._conn.execute(
+                """
+                UPDATE dpdp_breaches
+                SET title = ?, description = ?, status = ?, severity = ?,
+                    affected_assets_json = ?, data_categories_json = ?,
+                    affected_principals_count = ?, certin_deadline_at = ?,
+                    dpb_deadline_at = ?, principals_deadline_at = ?,
+                    board_notified_at = ?, principals_notified_at = ?,
+                    closed_at = ?, notes = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    merged["title"],
+                    merged["description"],
+                    merged["status"],
+                    merged["severity"],
+                    json.dumps(list(merged["affected_assets"])),
+                    json.dumps(list(merged["data_categories"])),
+                    max(0, int(merged["affected_principals_count"])),
+                    merged["certin_deadline_at"],
+                    merged["dpb_deadline_at"],
+                    merged["principals_deadline_at"],
+                    merged.get("board_notified_at"),
+                    merged.get("principals_notified_at"),
+                    merged.get("closed_at"),
+                    merged["notes"],
+                    ts_iso,
+                    breach_id,
+                ),
+            )
+            self._conn.commit()
+            updated = self._conn.execute(
+                "SELECT * FROM dpdp_breaches WHERE id = ?", (breach_id,)
+            ).fetchone()
+        assert updated is not None
+        return self._row_to_dpdp_breach(updated)
+
+    @staticmethod
+    def _row_to_dpdp_consent(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "principal_ref": str(row["principal_ref"]),
+            "request_type": str(row["request_type"]),
+            "status": str(row["status"]),
+            "purpose": str(row["purpose"]),
+            "details": str(row["details"]),
+            "due_at": str(row["due_at"]),
+            "fulfilled_at": row["fulfilled_at"],
+            "created_by": str(row["created_by"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def create_dpdp_consent(
+        self,
+        *,
+        tenant_id: str,
+        principal_ref: str,
+        request_type: str,
+        purpose: str = "",
+        details: str = "",
+        due_at: str,
+        created_by: str = "system",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        cid = f"dpdp-{uuid4().hex[:12]}"
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO dpdp_consents (
+                    id, tenant_id, principal_ref, request_type, status,
+                    purpose, details, due_at, created_by, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cid,
+                    tenant_id,
+                    principal_ref,
+                    request_type,
+                    purpose,
+                    details,
+                    due_at,
+                    created_by,
+                    ts_iso,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM dpdp_consents WHERE id = ?", (cid,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_dpdp_consent(row)
+
+    def get_dpdp_consent(
+        self, request_id: str, *, tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM dpdp_consents WHERE id = ? AND tenant_id = ?",
+                    (request_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM dpdp_consents WHERE id = ?", (request_id,)
+                ).fetchone()
+        return self._row_to_dpdp_consent(row) if row is not None else None
+
+    def list_dpdp_consents(
+        self,
+        *,
+        tenant_id: str | None = None,
+        status: str | None = None,
+        request_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        if request_type is not None:
+            clauses.append("request_type = ?")
+            params.append(request_type)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM dpdp_consents {where_sql} ORDER BY due_at ASC, created_at DESC",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_dpdp_consent(r) for r in rows]
+
+    def update_dpdp_consent(
+        self,
+        request_id: str,
+        *,
+        tenant_id: str | None = None,
+        status: str | None = None,
+        details: str | None = None,
+        fulfilled_at: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM dpdp_consents WHERE id = ? AND tenant_id = ?",
+                    (request_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM dpdp_consents WHERE id = ?", (request_id,)
+                ).fetchone()
+            if row is None:
+                return None
+            current = self._row_to_dpdp_consent(row)
+            self._conn.execute(
+                """
+                UPDATE dpdp_consents
+                SET status = ?, details = ?, fulfilled_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status if status is not None else current["status"],
+                    details if details is not None else current["details"],
+                    fulfilled_at if fulfilled_at is not None else current["fulfilled_at"],
+                    ts_iso,
+                    request_id,
+                ),
+            )
+            self._conn.commit()
+            updated = self._conn.execute(
+                "SELECT * FROM dpdp_consents WHERE id = ?", (request_id,)
+            ).fetchone()
+        assert updated is not None
+        return self._row_to_dpdp_consent(updated)
+
+    def get_retention_policy(self, tenant_id: str = "default") -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM retention_policies WHERE tenant_id = ?", (tenant_id,)
+            ).fetchone()
+            if row is not None:
+                return {
+                    "tenant_id": str(row["tenant_id"]),
+                    "retention_days": int(row["retention_days"]),
+                    "hot_days": int(row["hot_days"]),
+                    "warm_days": int(row["warm_days"]),
+                    "archive_enabled": bool(row["archive_enabled"]),
+                    "last_enforced_at": row["last_enforced_at"],
+                    "last_pruned_count": int(row["last_pruned_count"]),
+                    "updated_by": str(row["updated_by"]),
+                    "updated_at": str(row["updated_at"]),
+                }
+            tenant = self.get_tenant(tenant_id)
+            days = int(tenant["retention_days"]) if tenant else 180
+            now_iso = _format_utc_iso(_utc_now())
+            return {
+                "tenant_id": tenant_id,
+                "retention_days": days,
+                "hot_days": min(30, days),
+                "warm_days": max(0, days - min(30, days)),
+                "archive_enabled": False,
+                "last_enforced_at": None,
+                "last_pruned_count": 0,
+                "updated_by": "system",
+                "updated_at": now_iso,
+            }
+
+    def upsert_retention_policy(
+        self,
+        tenant_id: str,
+        *,
+        retention_days: int,
+        hot_days: int | None = None,
+        warm_days: int | None = None,
+        archive_enabled: bool = False,
+        updated_by: str = "system",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        days = max(1, int(retention_days))
+        hot = max(0, int(hot_days)) if hot_days is not None else min(30, days)
+        warm = max(0, int(warm_days)) if warm_days is not None else max(0, days - hot)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO retention_policies (
+                    tenant_id, retention_days, hot_days, warm_days, archive_enabled,
+                    updated_by, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id) DO UPDATE SET
+                    retention_days = excluded.retention_days,
+                    hot_days = excluded.hot_days,
+                    warm_days = excluded.warm_days,
+                    archive_enabled = excluded.archive_enabled,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                (tenant_id, days, hot, warm, 1 if archive_enabled else 0, updated_by, ts_iso),
+            )
+            self._conn.execute(
+                "UPDATE tenants SET retention_days = ? WHERE id = ?",
+                (days, tenant_id),
+            )
+            self._conn.commit()
+        return self.get_retention_policy(tenant_id)
+
+    def get_retention_stats(
+        self, *, tenant_id: str = "default", cutoff: datetime
+    ) -> dict[str, Any]:
+        cutoff_sort = _sort_ts(cutoff)
+        with self._lock:
+            ev_row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       MIN(event_time) AS oldest_at,
+                       MAX(event_time) AS newest_at,
+                       SUM(CASE WHEN event_time_sort < ? THEN 1 ELSE 0 END) AS expired_cnt
+                FROM events WHERE tenant_id = ?
+                """,
+                (cutoff_sort, tenant_id),
+            ).fetchone()
+            dl_row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM dead_letters WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()
+            al_row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM audit_logs WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()
+        return {
+            "total_events": int(ev_row["total"] or 0) if ev_row else 0,
+            "oldest_event_at": ev_row["oldest_at"] if ev_row else None,
+            "newest_event_at": ev_row["newest_at"] if ev_row else None,
+            "expired_events": int(ev_row["expired_cnt"] or 0) if ev_row else 0,
+            "dead_letters_count": int(dl_row["cnt"] or 0) if dl_row else 0,
+            "audit_logs_count": int(al_row["cnt"] or 0) if al_row else 0,
+        }
+
+    def enforce_retention_policy(
+        self,
+        *,
+        tenant_id: str = "default",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Prune events older than retention_days while always preserving audit_logs."""
+        check_now = _utc_now(now)
+        ts_iso = _format_utc_iso(check_now)
+        policy = self.get_retention_policy(tenant_id)
+        days = int(policy["retention_days"])
+        cutoff = check_now - timedelta(days=days)
+        cutoff_sort = _sort_ts(cutoff)
+        cutoff_iso = _format_utc_iso(cutoff)
+
+        with self._lock:
+            cur_ev = self._conn.execute(
+                "DELETE FROM events WHERE tenant_id = ? AND event_time_sort < ?",
+                (tenant_id, cutoff_sort),
+            )
+            pruned_events = int(cur_ev.rowcount or 0)
+            cur_dl = self._conn.execute(
+                "DELETE FROM dead_letters WHERE tenant_id = ? AND received_at < ?",
+                (tenant_id, cutoff_iso),
+            )
+            pruned_dl = int(cur_dl.rowcount or 0)
+            self._conn.execute(
+                """
+                INSERT INTO retention_policies (
+                    tenant_id, retention_days, hot_days, warm_days, archive_enabled,
+                    last_enforced_at, last_pruned_count, updated_by, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'system', ?)
+                ON CONFLICT(tenant_id) DO UPDATE SET
+                    last_enforced_at = excluded.last_enforced_at,
+                    last_pruned_count = excluded.last_pruned_count,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    tenant_id,
+                    days,
+                    policy["hot_days"],
+                    policy["warm_days"],
+                    1 if policy["archive_enabled"] else 0,
+                    ts_iso,
+                    pruned_events + pruned_dl,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+        stats = self.get_retention_stats(tenant_id=tenant_id, cutoff=cutoff)
+        return {
+            "tenant_id": tenant_id,
+            "retention_days": days,
+            "compliant": days >= 180,
+            "cutoff_utc": cutoff_iso,
+            "enforced_at": ts_iso,
+            "pruned_events": pruned_events,
+            "pruned_dead_letters": pruned_dl,
+            "retained_events": stats["total_events"],
+            "oldest_event_at": stats["oldest_event_at"],
+            "newest_event_at": stats["newest_event_at"],
+            "audit_logs_preserved": True,
+            "audit_logs_count": stats["audit_logs_count"],
+        }
+
+    def get_setup_state(self, tenant_id: str = "default") -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM setup_state WHERE tenant_id = ?", (tenant_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "tenant_id": str(row["tenant_id"]),
+            "completed": bool(row["completed"]),
+            "current_step": int(row["current_step"]),
+            "steps": json.loads(row["steps_json"] or "{}"),
+            "selected_sources": json.loads(row["selected_sources_json"] or "[]"),
+            "fiduciary": json.loads(row["fiduciary_json"] or "{}"),
+            "updated_by": str(row["updated_by"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_setup_state(
+        self,
+        tenant_id: str = "default",
+        *,
+        completed: bool | None = None,
+        current_step: int | None = None,
+        steps: dict[str, Any] | None = None,
+        selected_sources: Sequence[str] | None = None,
+        fiduciary: dict[str, Any] | None = None,
+        updated_by: str = "system",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        existing = self.get_setup_state(tenant_id) or {
+            "completed": False,
+            "current_step": 1,
+            "steps": {},
+            "selected_sources": [],
+            "fiduciary": {},
+        }
+        next_completed = existing["completed"] if completed is None else bool(completed)
+        next_step = existing["current_step"] if current_step is None else max(1, int(current_step))
+        next_steps = {**existing["steps"], **(steps or {})}
+        next_sources = (
+            [str(s).strip() for s in selected_sources if str(s).strip()]
+            if selected_sources is not None
+            else existing["selected_sources"]
+        )
+        next_fiduciary = {**existing["fiduciary"], **(fiduciary or {})}
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO setup_state (
+                    tenant_id, completed, current_step, steps_json,
+                    selected_sources_json, fiduciary_json, updated_by, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id) DO UPDATE SET
+                    completed = excluded.completed,
+                    current_step = excluded.current_step,
+                    steps_json = excluded.steps_json,
+                    selected_sources_json = excluded.selected_sources_json,
+                    fiduciary_json = excluded.fiduciary_json,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    tenant_id,
+                    1 if next_completed else 0,
+                    next_step,
+                    json.dumps(next_steps),
+                    json.dumps(next_sources),
+                    json.dumps(next_fiduciary),
+                    updated_by,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+        res = self.get_setup_state(tenant_id)
+        assert res is not None
+        return res
+
+    def get_compliance_telemetry(
+        self, *, tenant_id: str | None = None, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Collect DB latency/size, source counts, clock_skew counts, and user MFA counts."""
+        check_now = _utc_now(now)
+        since_24h = _sort_ts(check_now - timedelta(hours=24))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+        ev_24_clauses = ["event_time_sort >= ?"]
+        ev_24_params: list[Any] = [since_24h]
+        if tenant_id is not None:
+            ev_24_clauses.append("tenant_id = ?")
+            ev_24_params.append(tenant_id)
+
+        t0 = time.perf_counter()
+        with self._lock:
+            self._conn.execute("SELECT 1").fetchone()
+            query_latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+
+            page_count = int(self._conn.execute("PRAGMA page_count").fetchone()[0])
+            page_size = int(self._conn.execute("PRAGMA page_size").fetchone()[0])
+            db_bytes_estimated = page_count * page_size
+
+            total_events = int(
+                self._conn.execute(f"SELECT COUNT(*) FROM events {where_sql}", tuple(params)).fetchone()[0]
+            )
+            events_24h = int(
+                self._conn.execute(
+                    f"SELECT COUNT(*) FROM events WHERE {' AND '.join(ev_24_clauses)}",
+                    tuple(ev_24_params),
+                ).fetchone()[0]
+            )
+            dead_letters_count = int(
+                self._conn.execute(
+                    f"SELECT COUNT(*) FROM dead_letters {where_sql}", tuple(params)
+                ).fetchone()[0]
+            )
+            skew_clauses = list(clauses) + ["event_json LIKE '%\"clock_skew\"%'"]
+            skew_rows = self._conn.execute(
+                f"""
+                SELECT device_id, COUNT(*) AS cnt, MAX(event_time) AS latest_at
+                FROM events
+                WHERE {' AND '.join(skew_clauses)}
+                GROUP BY device_id
+                """,
+                tuple(params),
+            ).fetchall()
+
+            source_rows = self._conn.execute(
+                f"""
+                SELECT os, source, category, COUNT(*) AS cnt, MAX(event_time) AS last_seen
+                FROM events {where_sql}
+                GROUP BY os, source, category
+                """,
+                tuple(params),
+            ).fetchall()
+
+            mfa_admins = int(
+                self._conn.execute(
+                    f"""
+                    SELECT COUNT(*) FROM users
+                    WHERE role IN ('admin', 'mssp_admin', 'tenant_admin')
+                      AND COALESCE(totp_secret, '') != ''
+                      {('AND tenant_id = ?' if tenant_id is not None else '')}
+                    """,
+                    tuple([tenant_id] if tenant_id is not None else []),
+                ).fetchone()[0]
+            )
+            open_alerts = int(
+                self._conn.execute(
+                    f"""
+                    SELECT COUNT(*) FROM alerts
+                    WHERE status IN ('new', 'acknowledged')
+                    {('AND tenant_id = ?' if tenant_id is not None else '')}
+                    """,
+                    tuple([tenant_id] if tenant_id is not None else []),
+                ).fetchone()[0]
+            )
+
+        db_file_bytes = db_bytes_estimated
+        if self.db_path not in {":memory:", ""} and not self.db_path.startswith("file:"):
+            try:
+                db_file_bytes = Path(self.db_path).stat().st_size
+            except OSError:
+                pass
+
+        return {
+            "query_latency_ms": query_latency_ms,
+            "db_size_bytes": db_file_bytes,
+            "total_events": total_events,
+            "events_24h": events_24h,
+            "dead_letters_count": dead_letters_count,
+            "open_alerts": open_alerts,
+            "mfa_admin_count": mfa_admins,
+            "clock_skew_devices": [
+                {
+                    "device_id": str(r["device_id"]),
+                    "count": int(r["cnt"]),
+                    "latest_at": str(r["latest_at"]),
+                }
+                for r in skew_rows
+            ],
+            "source_stats": [
+                {
+                    "os": str(r["os"]),
+                    "source": str(r["source"]),
+                    "category": str(r["category"]),
+                    "count": int(r["cnt"]),
+                    "last_seen": str(r["last_seen"]),
+                }
+                for r in source_rows
+            ],
+        }

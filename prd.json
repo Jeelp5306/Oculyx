@@ -199,8 +199,8 @@
         "Tests cover holds_personal_data severity boost + breach workflow, retention compliant yes/no proof, 6h countdown, and audit hash-chain tamper detection"
       ],
       "priority": 16,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Implemented siem/compliance.py, SHA-256 hash-chained audit_logs with tamper verification, DPDP/CERT-In/retention/setup/health tables and endpoints, and tests."
     },
     {
       "id": "US-017",

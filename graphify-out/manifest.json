@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "prd.json": {
-    "mtime": 1797228454.976986,
-    "seen": 1797228464.4123356,
-    "ast_hash": "647730bf47191b7485ed4ed9d3a80075",
+    "mtime": 1797232975.0913281,
+    "seen": 1797233033.689268,
+    "ast_hash": "4a79736298662e3e2ad93cbd45bea2d9",
     "semantic_hash": ""
   },
   "pyproject.toml": {
@@ -198,9 +198,9 @@
     "semantic_hash": ""
   },
   "siem/agent_api.py": {
-    "mtime": 1797227739.3969624,
-    "seen": 1797227877.9203444,
-    "ast_hash": "02863c3371c442a91354d43a4a30f7de",
+    "mtime": 1797232797.4176466,
+    "seen": 1797233033.6892726,
+    "ast_hash": "b30f02c2918a723c147a75d586485256",
     "semantic_hash": ""
   },
   "siem/auth.py": {
@@ -216,9 +216,9 @@
     "semantic_hash": ""
   },
   "siem/dashboard_api.py": {
-    "mtime": 1797228239.1516607,
-    "seen": 1797228464.412346,
-    "ast_hash": "60375f87e049a06ed4a083af9e85b6ef",
+    "mtime": 1797232819.71339,
+    "seen": 1797233033.6892798,
+    "ast_hash": "12387e801838d9ae502ec31ed6191994",
     "semantic_hash": ""
   },
   "siem/detection.py": {
@@ -252,9 +252,9 @@
     "semantic_hash": ""
   },
   "siem/storage.py": {
-    "mtime": 1797228108.238132,
-    "seen": 1797228464.412358,
-    "ast_hash": "7e04527427e112fe9c07ad2864fb8eb9",
+    "mtime": 1797232707.604506,
+    "seen": 1797233033.6892917,
+    "ast_hash": "fb1d759d3ed6e15d75c15fb5516dd110",
     "semantic_hash": ""
   },
   "tests/test_auth.py": {
@@ -324,9 +324,9 @@
     "semantic_hash": ""
   },
   "AGENTS.md": {
-    "mtime": 1797228455.0032587,
-    "seen": 1797228464.412374,
-    "ast_hash": "7b8428d4a1c6dba5a6458d31791ab0a4",
+    "mtime": 1797232975.1323814,
+    "seen": 1797233033.6893106,
+    "ast_hash": "0433a3cfca33d71498e98220c2f900e8",
     "semantic_hash": ""
   },
   "README.md": {
@@ -450,9 +450,9 @@
     "semantic_hash": ""
   },
   "progress.txt": {
-    "mtime": 1797228455.0954938,
-    "seen": 1797228464.412397,
-    "ast_hash": "e301c40f4ec6a85e30f70b2d17d865ef",
+    "mtime": 1797232975.185027,
+    "seen": 1797233033.689333,
+    "ast_hash": "34e162c34c9c6389f2c1e91d6fb61f75",
     "semantic_hash": ""
   },
   "siem/explainer.py": {
@@ -525,6 +525,18 @@
     "mtime": 1797228390.0982044,
     "seen": 1797228464.4123678,
     "ast_hash": "b3ba2abc76e4aa5f994e74b760b8031a",
+    "semantic_hash": ""
+  },
+  "siem/compliance.py": {
+    "mtime": 1797232889.748906,
+    "seen": 1797233033.6892786,
+    "ast_hash": "c012c89d643992cdfd6727f68d257763",
+    "semantic_hash": ""
+  },
+  "tests/test_compliance_and_health.py": {
+    "mtime": 1797232938.720509,
+    "seen": 1797233033.6892948,
+    "ast_hash": "24710b26301ac10fe506489edabcd034",
     "semantic_hash": ""
   },
   "frontend/package-lock.json": {

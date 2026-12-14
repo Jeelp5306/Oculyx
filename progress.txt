@@ -282,3 +282,14 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
 - **Learnings for future iterations:**
   - `Alert` uses `alert_id` and `rule_title` (not `id`/`title`), and `Storage.upsert_incident` expects `created_at`/`updated_at` in `record` plus tuple entities.
   - Telegram inline `callback_data` must stay <=64 bytes; `ack:<target_type>:<target_id>:<tenant_id>:<sig16>` keeps it compact and verifiable via HMAC-SHA256.
+
+
+---
+## 2026-12-14 - US-016
+- Extended `siem/storage.py` with SHA-256 hash chaining (`prev_hash`, `entry_hash`, `compute_audit_entry_hash`, `verify_audit_log_chain`) on `audit_logs` (preserving `PRAGMA table_info` migration and `audit_logs_no_update`/`audit_logs_no_delete` triggers), `dpdp_metadata_json` on `assets`, and `dpdp_breaches`, `dpdp_consents`, `retention_policies`, and `setup_state` tables + CRUD/enforcement/telemetry helpers.
+- Implemented `siem/compliance.py` covering F4.1 DPDP (fiduciary asset inventory, auto-flagged & manual personal-data breach workflow with configurable CERT-In 6h / DPB / principals deadlines, controls readiness matrix, consent/rights request tracker, and `json`/`markdown`/`html` readiness export), F4.2 CERT-In (180-day configurable retention policy + `audit_logs`-preserving enforcement, log-source completeness checklist, 6-hour incident reporting countdown & pre-filled report export, NTP/clock-skew summary, and audit hash-chain proof), and F4.3 One-Server Health & First-Run Setup Wizard.
+- Wired `auto_flag_dpdp_breaches` into `/v1/ingest` (`siem/agent_api.py`) and exposed `/v1/compliance/dpdp*`, `/v1/compliance/certin*`, `/v1/compliance/retention*`, `/v1/system/health`, and `/v1/setup/wizard` in `siem/dashboard_api.py` with RBAC, CSRF, tenant isolation, and audit logging.
+- Added `tests/test_compliance_and_health.py` covering `holds_personal_data` severity boost + breach workflow + consents/export, compliant vs non-compliant retention & enforcement, 6h CERT-In countdown/report/checklist/NTP, external audit-log tamper detection, health, setup wizard, RBAC, and cross-tenant isolation.
+- **Learnings for future iterations:**
+  - Computing `next_id` and `entry_hash` before `INSERT INTO audit_logs` preserves append-only `BEFORE UPDATE` triggers without needing an `UPDATE` statement for `entry_hash`.
+  - `Storage.create_enrolment_token` returns `(plaintext_token, metadata_dict)` and `POST /v1/enroll` expects `csr` (not `csr_pem`).
