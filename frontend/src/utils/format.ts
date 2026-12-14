@@ -117,3 +117,33 @@ export function defaultPersonaForRole(role: UserRole): HomePersona {
   if (role === 'admin' || role === 'mssp_admin' || role === 'tenant_admin') return 'manager';
   return 'analyst';
 }
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = bytes / 1024;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val.toFixed(val >= 10 ? 1 : 2)} ${units[idx]}`;
+}
+
+export function formatCountdownSeconds(seconds: number): string {
+  const abs = Math.abs(Math.round(seconds));
+  const hrs = Math.floor(abs / 3600);
+  const mins = Math.floor((abs % 3600) / 60);
+  const label = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+  return seconds < 0 ? `Overdue by ${label}` : `${label} left`;
+}

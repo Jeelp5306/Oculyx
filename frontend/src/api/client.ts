@@ -2,16 +2,29 @@ import type {
   AlertDetail,
   AlertRecord,
   AlertStatus,
+  AssetDetail,
+  AssetRecord,
+  AuditChainProof,
   AuditEntry,
   AuthUser,
-  CaseSummaryRecord,
+  BaselineEvaluateResponse,
+  BaselineRecord,
+  CaseDetail,
+  CaseNoteRecord,
+  CaseRecord,
+  CaseReportJSON,
+  CaseResolutionType,
+  CaseStatus,
+  CertinChecklistItem,
   CertinSummary,
   DashboardLayoutData,
   DashboardLayoutRecord,
   DeviceOS,
   DeviceRecord,
   DeviceType,
-  DPDPSummary,
+  DPDPBreachRecord,
+  DPDPConsentRecord,
+  DPDPFullSummary,
   DSLSearchResponse,
   EnrolmentTokenResponse,
   EntityProfile,
@@ -22,17 +35,37 @@ import type {
   IncidentRecord,
   IncidentSplitResponse,
   IncidentStatus,
+  IntelConnectorRecord,
+  IOCRecord,
   LogFilters,
+  MitreCoverageResponse,
   NLSearchResponse,
   NormalizedEvent,
+  NotificationChannelRecord,
+  NotificationChannelType,
+  NotificationDeliveryRecord,
+  NotificationRuleRecord,
+  PlaybookAllowlistEntry,
+  PlaybookRecord,
+  PlaybookRunRecord,
+  PlaybookStep,
   QueryDSL,
+  RetentionEnforceProof,
+  RetentionStatus,
+  RuleExclusion,
   RuleRecord,
+  RuleReplaySummary,
   RuleStatus,
   RuleTestResponse,
   SavedSearchRecord,
+  SetupWizardState,
   Severity,
+  SigmaBulkEnableResponse,
+  SigmaImportResponse,
   StatsResponse,
+  SystemHealthResponse,
   TenantRecord,
+  ThreatMapResponse,
 } from '../types';
 
 export class ApiError extends Error {
@@ -91,7 +124,7 @@ async function request<T>(
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers || {});
-  if (options.body && !headers.has('Content-Type')) {
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   if (method !== 'GET' && method !== 'HEAD' && inMemoryCsrfToken) {
@@ -132,6 +165,43 @@ async function request<T>(
   }
 
   return (await res.json()) as T;
+}
+
+async function requestBlob(
+  path: string,
+  fallbackFilename: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const finalPath = appendTenantParam(path);
+  const res = await fetch(finalPath, {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    let code = 'request_failed';
+    let message = `Download failed (${res.status})`;
+    let requestId: string | null = null;
+    try {
+      const data = await res.json();
+      if (data?.error) {
+        code = data.error.code || code;
+        message = data.error.message || message;
+        requestId = data.error.request_id || null;
+      }
+    } catch {
+      // Non-JSON error body
+    }
+    if (res.status === 401 && unauthorizedHandler) {
+      inMemoryCsrfToken = null;
+      unauthorizedHandler();
+    }
+    throw new ApiError(res.status, code, message, requestId);
+  }
+  const cd = res.headers.get('Content-Disposition') || '';
+  const match = /filename="([^"]+)"/i.exec(cd);
+  return {
+    blob: await res.blob(),
+    filename: match ? match[1] : fallbackFilename,
+  };
 }
 
 export const api = {
@@ -378,17 +448,632 @@ export const api = {
     });
   },
 
-  /* --- Persona Home Summaries (Cases & Compliance) --- */
-  getCases(): Promise<{ items: CaseSummaryRecord[] }> {
-    return request('/v1/cases?limit=200');
+  /* --- Cases & Compliance Summaries --- */
+  getCases(params: { status?: CaseStatus | ''; severity?: Severity | ''; assignee?: string; limit?: number } = {}): Promise<{ items: CaseRecord[] }> {
+    const qs = new URLSearchParams({ limit: String(params.limit ?? 200) });
+    if (params.status) qs.set('status', params.status);
+    if (params.severity) qs.set('severity', params.severity);
+    if (params.assignee?.trim()) qs.set('assignee', params.assignee.trim());
+    return request(`/v1/cases?${qs.toString()}`);
   },
 
-  getDpdpSummary(): Promise<DPDPSummary> {
+  createCase(body: {
+    title: string;
+    description?: string;
+    severity: Severity;
+    assignee?: string | null;
+    tags?: string[];
+    incident_id?: string | null;
+    alert_ids?: string[];
+  }): Promise<CaseRecord> {
+    return request('/v1/cases', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getCaseDetail(caseId: string): Promise<CaseDetail> {
+    return request(`/v1/cases/${encodeURIComponent(caseId)}`);
+  },
+
+  updateCase(
+    caseId: string,
+    body: {
+      title?: string;
+      description?: string;
+      severity?: Severity;
+      status?: CaseStatus;
+      assignee?: string;
+      tags?: string[];
+      resolution_type?: CaseResolutionType;
+      resolution_notes?: string;
+      apply_exclusion?: boolean;
+    },
+  ): Promise<CaseRecord> {
+    return request(`/v1/cases/${encodeURIComponent(caseId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  addCaseNote(
+    caseId: string,
+    body: { body: string; note_type?: string },
+  ): Promise<CaseNoteRecord> {
+    return request(`/v1/cases/${encodeURIComponent(caseId)}/notes`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  checkCaseSlas(): Promise<{
+    checked: number;
+    newly_breached: CaseRecord[];
+    all_breached: CaseRecord[];
+  }> {
+    return request('/v1/cases/check-sla', { method: 'POST' });
+  },
+
+  getCaseReportJson(
+    caseId: string,
+    template: 'technical' | 'management' | 'compliance' = 'technical',
+  ): Promise<CaseReportJSON> {
+    return request(
+      `/v1/cases/${encodeURIComponent(caseId)}/report?template=${encodeURIComponent(template)}&format=json`,
+    );
+  },
+
+  downloadCaseReport(
+    caseId: string,
+    template: 'technical' | 'management' | 'compliance',
+    format: 'json' | 'markdown' | 'html' | 'pdf',
+  ): Promise<{ blob: Blob; filename: string }> {
+    const ext = format === 'markdown' ? 'md' : format;
+    return requestBlob(
+      `/v1/cases/${encodeURIComponent(caseId)}/report?template=${encodeURIComponent(template)}&format=${encodeURIComponent(format)}`,
+      `case-${caseId}-${template}.${ext}`,
+    );
+  },
+
+  getDpdpSummary(): Promise<DPDPFullSummary> {
     return request('/v1/compliance/dpdp/summary');
   },
 
   getCertinSummary(): Promise<CertinSummary> {
     return request('/v1/compliance/certin/summary');
+  },
+
+  /* --- Detection: Sigma, MITRE, Replay, Exclusions, Baselines --- */
+  importSigmaYaml(yamlText: string, status: RuleStatus = 'active'): Promise<SigmaImportResponse> {
+    return request(`/v1/rules/sigma/import?status=${encodeURIComponent(status)}`, {
+      method: 'POST',
+      body: JSON.stringify({ yaml: yamlText, status }),
+    });
+  },
+
+  importSigmaFile(file: File, status: RuleStatus = 'active'): Promise<SigmaImportResponse> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('status', status);
+    return request(`/v1/rules/sigma/import?status=${encodeURIComponent(status)}`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  bulkEnableSigma(body: {
+    logsource?: Record<string, string>;
+    tag?: string;
+    status: RuleStatus;
+  }): Promise<SigmaBulkEnableResponse> {
+    return request('/v1/rules/sigma/bulk-enable', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getMitreCoverage(params: { sources?: string[]; recent_hours?: number } = {}): Promise<MitreCoverageResponse> {
+    const qs = new URLSearchParams({ format: 'json' });
+    if (params.sources && params.sources.length > 0) {
+      qs.set('sources', params.sources.join(','));
+    }
+    if (params.recent_hours) {
+      qs.set('recent_hours', String(params.recent_hours));
+    }
+    return request(`/v1/mitre/coverage?${qs.toString()}`);
+  },
+
+  replayHistoricalRule(body: {
+    rule_id?: string;
+    rule?: Record<string, unknown>;
+    days?: number;
+    from?: string;
+    to?: string;
+    sample_limit?: number;
+  }): Promise<RuleReplaySummary> {
+    return request('/v1/rules/replay', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  addRuleExclusion(ruleId: string, body: RuleExclusion): Promise<RuleRecord> {
+    return request(`/v1/rules/${encodeURIComponent(ruleId)}/exclusions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getBaselines(params: {
+    entity_type?: string;
+    entity_id?: string;
+    metric?: string;
+    learning_days?: number;
+  } = {}): Promise<{ items: BaselineRecord[]; learning_days: number }> {
+    const qs = new URLSearchParams();
+    if (params.entity_type) qs.set('entity_type', params.entity_type);
+    if (params.entity_id) qs.set('entity_id', params.entity_id);
+    if (params.metric) qs.set('metric', params.metric);
+    if (params.learning_days) qs.set('learning_days', String(params.learning_days));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/v1/baselines${suffix}`);
+  },
+
+  evaluateBaselines(body: {
+    days: number;
+    learning_days: number;
+    sensitivity: number;
+    tz_offset_minutes?: number;
+    tz_label?: string;
+  }): Promise<BaselineEvaluateResponse> {
+    return request('/v1/baselines/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  markBaselineExpected(body: {
+    entity_type: string;
+    entity_id: string;
+    metric: string;
+    value: string | number;
+    learning_days?: number;
+  }): Promise<BaselineRecord> {
+    return request('/v1/baselines/expected', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  /* --- Playbooks & Safety Allowlist (F3.1) --- */
+  getPlaybooks(): Promise<{ items: PlaybookRecord[] }> {
+    return request('/v1/playbooks');
+  },
+
+  createPlaybook(body: {
+    name: string;
+    trigger: { rule_ids?: string[]; severities?: string[]; entity_types?: string[] };
+    steps: PlaybookStep[];
+    enabled: boolean;
+    auto_approve: boolean;
+  }): Promise<PlaybookRecord> {
+    return request('/v1/playbooks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  runPlaybook(
+    playbookId: string,
+    body: {
+      target?: string;
+      target_type?: string;
+      alert_id?: string;
+      incident_id?: string;
+      dry_run: boolean;
+      require_approval?: boolean;
+    },
+  ): Promise<PlaybookRunRecord> {
+    return request(`/v1/playbooks/${encodeURIComponent(playbookId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getPlaybookRuns(status?: string): Promise<{ items: PlaybookRunRecord[] }> {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request(`/v1/playbook-runs${qs}`);
+  },
+
+  approvePlaybookRun(runId: string, comment?: string): Promise<PlaybookRunRecord> {
+    return request(`/v1/playbook-runs/${encodeURIComponent(runId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true, ...(comment ? { comment } : {}) }),
+    });
+  },
+
+  rollbackPlaybookRun(runId: string, reason?: string): Promise<PlaybookRunRecord> {
+    return request(`/v1/playbook-runs/${encodeURIComponent(runId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    });
+  },
+
+  getPlaybookAllowlist(): Promise<{ items: PlaybookAllowlistEntry[] }> {
+    return request('/v1/playbooks/allowlist');
+  },
+
+  addPlaybookAllowlist(body: {
+    entity_type: string;
+    value: string;
+    reason: string;
+  }): Promise<PlaybookAllowlistEntry> {
+    return request('/v1/playbooks/allowlist', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  /* --- Assets, Threat Intel & Geo Map (F5.x) --- */
+  getAssets(params: {
+    unknown_only?: boolean;
+    environment?: string;
+    asset_type?: string;
+    min_criticality?: number;
+    q?: string;
+  } = {}): Promise<{ items: AssetRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params.unknown_only) qs.set('unknown_only', 'true');
+    if (params.environment) qs.set('environment', params.environment);
+    if (params.asset_type) qs.set('asset_type', params.asset_type);
+    if (params.min_criticality) qs.set('min_criticality', String(params.min_criticality));
+    if (params.q?.trim()) qs.set('q', params.q.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/v1/assets${suffix}`);
+  },
+
+  getAssetDetail(assetId: string): Promise<AssetDetail> {
+    return request(`/v1/assets/${encodeURIComponent(assetId)}`);
+  },
+
+  createAsset(body: {
+    hostname: string;
+    ips: string[];
+    owner?: string | null;
+    os: string;
+    asset_type: string;
+    environment: string;
+    criticality: number;
+    tags: string[];
+    holds_personal_data: boolean;
+    is_known: boolean;
+  }): Promise<AssetRecord> {
+    return request('/v1/assets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateAsset(
+    assetId: string,
+    body: Partial<{
+      hostname: string;
+      ips: string[];
+      owner: string | null;
+      os: string;
+      asset_type: string;
+      environment: string;
+      criticality: number;
+      tags: string[];
+      holds_personal_data: boolean;
+      is_known: boolean;
+    }>,
+  ): Promise<AssetRecord> {
+    return request(`/v1/assets/${encodeURIComponent(assetId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  importAssetsCsv(csv: string): Promise<{ imported: number; items: AssetRecord[] }> {
+    return request('/v1/assets/import', {
+      method: 'POST',
+      body: JSON.stringify({ csv }),
+    });
+  },
+
+  getIocs(params: {
+    indicator_type?: string;
+    source?: string;
+    min_confidence?: number;
+    q?: string;
+    active_only?: boolean;
+  } = {}): Promise<{ items: IOCRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params.indicator_type) qs.set('indicator_type', params.indicator_type);
+    if (params.source) qs.set('source', params.source);
+    if (params.min_confidence !== undefined) qs.set('min_confidence', String(params.min_confidence));
+    if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.active_only) qs.set('active_only', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/v1/intel/iocs${suffix}`);
+  },
+
+  createIoc(body: {
+    indicator_type: string;
+    indicator: string;
+    source: string;
+    confidence: number;
+    tags: string[];
+    ttl_seconds: number;
+  }): Promise<IOCRecord> {
+    return request('/v1/intel/iocs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  importIntel(body: {
+    format: 'csv' | 'stix';
+    csv?: string;
+    bundle?: Record<string, unknown>;
+    source?: string;
+  }): Promise<{ imported: number; items: IOCRecord[] }> {
+    return request('/v1/intel/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getIntelConnectors(): Promise<{ items: IntelConnectorRecord[]; supported_providers: string[] }> {
+    return request('/v1/intel/connectors');
+  },
+
+  updateIntelConnector(
+    provider: string,
+    body: {
+      enabled: boolean;
+      api_key?: string;
+      clear_api_key?: boolean;
+      base_url?: string | null;
+      rate_limit_per_min: number;
+      ttl_seconds: number;
+    },
+  ): Promise<IntelConnectorRecord> {
+    return request(`/v1/intel/connectors/${encodeURIComponent(provider)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getThreatMap(params: {
+    window?: string;
+    severity?: Severity | '';
+    event_type?: string;
+    demo?: boolean;
+  } = {}): Promise<ThreatMapResponse> {
+    const qs = new URLSearchParams();
+    if (params.window) qs.set('window', params.window);
+    if (params.severity) qs.set('severity', params.severity);
+    if (params.event_type?.trim()) qs.set('event_type', params.event_type.trim());
+    if (params.demo) qs.set('demo', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/v1/threat-map${suffix}`);
+  },
+
+  /* --- India Compliance (DPDP & CERT-In), Retention, Health & Setup Wizard --- */
+  createDpdpBreach(body: {
+    title: string;
+    description?: string;
+    severity?: Severity;
+    affected_assets?: string[];
+    data_categories?: string[];
+    affected_principals_count?: number;
+    notes?: string;
+  }): Promise<DPDPBreachRecord> {
+    return request('/v1/compliance/dpdp/breaches', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateDpdpBreach(
+    breachId: string,
+    body: {
+      status?: string;
+      severity?: string;
+      affected_principals_count?: number;
+      notes?: string;
+    },
+  ): Promise<DPDPBreachRecord> {
+    return request(`/v1/compliance/dpdp/breaches/${encodeURIComponent(breachId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  createDpdpConsent(body: {
+    principal_ref: string;
+    request_type: string;
+    purpose?: string;
+    details?: string;
+    due_days?: number;
+  }): Promise<DPDPConsentRecord> {
+    return request('/v1/compliance/dpdp/consents', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateDpdpConsent(
+    requestId: string,
+    body: { status?: string; details?: string },
+  ): Promise<DPDPConsentRecord> {
+    return request(`/v1/compliance/dpdp/consents/${encodeURIComponent(requestId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  downloadDpdpReadiness(format: 'json' | 'markdown' | 'html'): Promise<{ blob: Blob; filename: string }> {
+    const ext = format === 'markdown' ? 'md' : format;
+    return requestBlob(
+      `/v1/compliance/dpdp/export?format=${encodeURIComponent(format)}`,
+      `dpdp-readiness.${ext}`,
+    );
+  },
+
+  getCertinChecklist(): Promise<{ items: CertinChecklistItem[]; completeness_percent: number; required_completeness_percent: number; missing_required_sources: string[] }> {
+    return request('/v1/compliance/certin/checklist');
+  },
+
+  downloadCertinReport(
+    targetId: string,
+    format: 'json' | 'markdown' | 'html',
+    category?: string,
+  ): Promise<{ blob: Blob; filename: string }> {
+    const ext = format === 'markdown' ? 'md' : format;
+    const catQs = category ? `&category=${encodeURIComponent(category)}` : '';
+    return requestBlob(
+      `/v1/compliance/certin/report/${encodeURIComponent(targetId)}?format=${encodeURIComponent(format)}${catQs}`,
+      `certin-report-${targetId}.${ext}`,
+    );
+  },
+
+  getCertinAuditProof(): Promise<AuditChainProof> {
+    return request('/v1/compliance/certin/audit-proof');
+  },
+
+  getRetentionStatus(): Promise<RetentionStatus> {
+    return request('/v1/compliance/retention');
+  },
+
+  updateRetention(body: {
+    retention_days: number;
+    hot_days?: number;
+    warm_days?: number;
+    archive_enabled: boolean;
+  }): Promise<RetentionStatus> {
+    return request('/v1/compliance/retention', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
+  enforceRetention(): Promise<RetentionEnforceProof> {
+    return request('/v1/compliance/retention/enforce', { method: 'POST' });
+  },
+
+  getSystemHealth(): Promise<SystemHealthResponse> {
+    return request('/v1/system/health');
+  },
+
+  getSetupWizard(): Promise<SetupWizardState> {
+    return request('/v1/setup/wizard');
+  },
+
+  updateSetupWizard(body: {
+    completed?: boolean;
+    current_step?: number;
+    steps?: Record<string, boolean>;
+    selected_sources?: string[];
+    fiduciary?: Record<string, string>;
+    retention_days?: number;
+  }): Promise<SetupWizardState> {
+    return request('/v1/setup/wizard', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  /* --- Notifications (F6.4) --- */
+  getNotificationChannels(): Promise<{ items: NotificationChannelRecord[] }> {
+    return request('/v1/notifications/channels');
+  },
+
+  createNotificationChannel(body: {
+    name: string;
+    channel_type: NotificationChannelType;
+    enabled: boolean;
+    config: Record<string, unknown>;
+  }): Promise<NotificationChannelRecord> {
+    return request('/v1/notifications/channels', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateNotificationChannel(
+    channelId: string,
+    body: {
+      name: string;
+      channel_type: NotificationChannelType;
+      enabled: boolean;
+      config: Record<string, unknown>;
+    },
+  ): Promise<NotificationChannelRecord> {
+    return request(`/v1/notifications/channels/${encodeURIComponent(channelId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
+  deleteNotificationChannel(channelId: string): Promise<{ deleted: boolean; id: string }> {
+    return request(`/v1/notifications/channels/${encodeURIComponent(channelId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getNotificationRules(): Promise<{ items: NotificationRuleRecord[] }> {
+    return request('/v1/notifications/rules');
+  },
+
+  createNotificationRule(body: {
+    name: string;
+    channel_id: string;
+    enabled: boolean;
+    severities: string[];
+    rule_ids: string[];
+    asset_tags: string[];
+    throttle_max_count: number;
+    throttle_window_seconds: number;
+  }): Promise<NotificationRuleRecord> {
+    return request('/v1/notifications/rules', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  deleteNotificationRule(ruleId: string): Promise<{ deleted: boolean; id: string }> {
+    return request(`/v1/notifications/rules/${encodeURIComponent(ruleId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getNotificationDeliveries(params: {
+    channel_id?: string;
+    status?: string;
+    limit?: number;
+  } = {}): Promise<{ items: NotificationDeliveryRecord[] }> {
+    const qs = new URLSearchParams({ limit: String(params.limit ?? 200) });
+    if (params.channel_id) qs.set('channel_id', params.channel_id);
+    if (params.status) qs.set('status', params.status);
+    return request(`/v1/notifications/deliveries?${qs.toString()}`);
+  },
+
+  sendTestNotification(body: {
+    title: string;
+    severity: string;
+    story: string;
+    target_type: string;
+    target_id: string;
+    channel_id?: string;
+    dedup_key?: string;
+  }): Promise<{ deliveries: NotificationDeliveryRecord[] }> {
+    return request('/v1/notifications/send', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
 
   getDevices(): Promise<{ items: DeviceRecord[] }> {

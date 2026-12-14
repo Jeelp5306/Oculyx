@@ -16,12 +16,18 @@ import { SkeletonRows } from './components/StateBlocks';
 import { TopBar } from './components/TopBar';
 import { AlertsPage } from './pages/AlertsPage';
 import { AuditPage } from './pages/AuditPage';
+import { CasesPage } from './pages/CasesPage';
+import { CompliancePage } from './pages/CompliancePage';
+import { ContextPage } from './pages/ContextPage';
 import { DevicesPage } from './pages/DevicesPage';
 import { IncidentsPage } from './pages/IncidentsPage';
 import { LogExplorerPage } from './pages/LogExplorerPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { PlaybooksPage } from './pages/PlaybooksPage';
 import { ReportsPage, SettingsPage } from './pages/ReportsSettingsPages';
 import { RulesPage } from './pages/RulesPage';
+import { SystemPage } from './pages/SystemPage';
 import type {
   AuthUser,
   DensityMode,
@@ -223,8 +229,14 @@ export function App() {
           i: 'incidents',
           a: 'alerts',
           l: 'logs',
-          d: 'devices',
+          c: 'cases',
+          p: 'playbooks',
           r: 'rules',
+          m: 'context',
+          d: 'devices',
+          k: 'compliance',
+          n: 'notifications',
+          h: 'system',
         };
         pendingGotoRef.current = 0;
         if (routeMap[key]) {
@@ -428,6 +440,12 @@ export function App() {
               />
             ) : null}
 
+            {section === 'cases' ? <CasesPage userRole={user.role} refreshTick={refreshTick} /> : null}
+
+            {section === 'playbooks' ? (
+              <PlaybooksPage userRole={user.role} refreshTick={refreshTick} />
+            ) : null}
+
             {section === 'devices' ? (
               <DevicesPage
                 userRole={user.role}
@@ -437,6 +455,22 @@ export function App() {
             ) : null}
 
             {section === 'rules' ? <RulesPage userRole={user.role} refreshTick={refreshTick} /> : null}
+
+            {section === 'context' ? (
+              <ContextPage userRole={user.role} refreshTick={refreshTick} />
+            ) : null}
+
+            {section === 'compliance' ? (
+              <CompliancePage userRole={user.role} refreshTick={refreshTick} />
+            ) : null}
+
+            {section === 'notifications' ? (
+              <NotificationsPage userRole={user.role} refreshTick={refreshTick} />
+            ) : null}
+
+            {section === 'system' ? (
+              <SystemPage userRole={user.role} refreshTick={refreshTick} />
+            ) : null}
 
             {section === 'reports' ? <ReportsPage timeRange={timeRange} /> : null}
 

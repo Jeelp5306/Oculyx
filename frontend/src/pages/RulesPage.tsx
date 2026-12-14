@@ -4,6 +4,14 @@ import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
 import type { RuleRecord, RuleStatus, RuleTestResponse, Severity, UserRole } from '../types';
 import { canMutateAdmin, canMutateAnalyst } from '../utils/format';
+import {
+  BaselinesPanel,
+  MitreHeatmapPanel,
+  RuleReplayPanel,
+  SigmaImporterPanel,
+} from './DetectionPanels';
+
+type DetectionTab = 'rules' | 'sigma' | 'mitre' | 'replay' | 'baselines';
 
 const SAMPLE_EVENTS_JSON = JSON.stringify(
   [
@@ -37,6 +45,8 @@ export function RulesPage({
   userRole: UserRole;
   refreshTick: number;
 }) {
+  const [tab, setTab] = useState<DetectionTab>('rules');
+  const [replayTargetRuleId, setReplayTargetRuleId] = useState<string | null>(null);
   const [items, setItems] = useState<RuleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -213,109 +223,171 @@ export function RulesPage({
     <div className="stack-lg">
       <div className="page-head">
         <div>
-          <h1>Detection Rules</h1>
-          <p className="muted">Built-in MITRE ATT&amp;CK v19 rules (R001–R008) and custom detection rules.</p>
+          <h1>Detection &amp; Rules</h1>
+          <p className="muted">
+            Built-in MITRE ATT&amp;CK v19 rules (R001–R008), Sigma importer, coverage heatmap, historical replay, and baselines.
+          </p>
         </div>
-        {isAdmin ? (
-          <button type="button" className="btn btn-primary" onClick={openCreateModal}>
-            New Custom Rule
-          </button>
-        ) : null}
+        <div className="row-actions wrap">
+          <div className="segmented" role="tablist" aria-label="Detection views">
+            {(
+              [
+                ['rules', 'Rules'],
+                ['sigma', 'Sigma Importer'],
+                ['mitre', 'ATT&CK Heatmap'],
+                ['replay', 'Historical Replay'],
+                ['baselines', 'Baselines'],
+              ] as Array<[DetectionTab, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                className={`seg-btn ${tab === key ? 'seg-btn-active' : ''}`}
+                onClick={() => setTab(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {isAdmin && tab === 'rules' ? (
+            <button type="button" className="btn btn-primary" onClick={openCreateModal}>
+              New Custom Rule
+            </button>
+          ) : null}
+        </div>
       </div>
 
-      {actionError ? (
+      {tab === 'sigma' ? (
+        <SigmaImporterPanel canMutate={canTest} onImported={loadRules} />
+      ) : null}
+
+      {tab === 'mitre' ? <MitreHeatmapPanel refreshTick={refreshTick} /> : null}
+
+      {tab === 'replay' ? (
+        <RuleReplayPanel
+          rules={items}
+          initialRuleId={replayTargetRuleId}
+          canMutate={canTest}
+          onRuleUpdated={loadRules}
+        />
+      ) : null}
+
+      {tab === 'baselines' ? (
+        <BaselinesPanel canMutate={canTest} refreshTick={refreshTick} />
+      ) : null}
+
+      {tab === 'rules' && actionError ? (
         <div className="form-error" role="alert">
           {actionError}
         </div>
       ) : null}
 
-      <section className="panel">
-        {loading && items.length === 0 ? (
-          <SkeletonRows rows={6} />
-        ) : error ? (
-          <ErrorState message={error} onRetry={loadRules} />
-        ) : items.length === 0 ? (
-          <EmptyState
-            title="No detection rules found"
-            description="Create a custom detection rule to start alerting on incoming events."
-          />
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Title</th>
-                  <th>Severity</th>
-                  <th>Status</th>
-                  <th>ATT&amp;CK</th>
-                  <th>Version</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((rule) => (
-                  <tr key={rule.id}>
-                    <td className="mono">
-                      {rule.id}
-                      {rule.builtin ? <div className="muted small-meta">built-in</div> : null}
-                    </td>
-                    <td>
-                      <div className="cell-title">{rule.title}</div>
-                      {rule.condition ? (
-                        <code className="muted small-meta">{rule.condition}</code>
-                      ) : null}
-                    </td>
-                    <td>
-                      <SeverityBadge severity={rule.severity} />
-                    </td>
-                    <td>
-                      <span className={`status-pill rule-status-${rule.status}`}>{rule.status}</span>
-                    </td>
-                    <td className="mono">{rule.attack.join(', ') || '—'}</td>
-                    <td className="mono">v{rule.version}</td>
-                    <td>
-                      <div className="row-actions">
-                        {canTest ? (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-xs"
-                            onClick={() => {
-                              setTestingRule(rule);
-                              setTestResult(null);
-                              setTestError(null);
-                            }}
-                          >
-                            Test
-                          </button>
-                        ) : null}
-                        {isAdmin ? (
-                          <>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => openEditModal(rule)}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => handleToggleStatus(rule)}
-                            >
-                              {rule.status === 'disabled' ? 'Enable' : 'Disable'}
-                            </button>
-                          </>
-                        ) : null}
-                      </div>
-                    </td>
+      {tab === 'rules' ? (
+        <section className="panel">
+          {loading && items.length === 0 ? (
+            <SkeletonRows rows={6} />
+          ) : error ? (
+            <ErrorState message={error} onRetry={loadRules} />
+          ) : items.length === 0 ? (
+            <EmptyState
+              title="No detection rules found"
+              description="Create a custom detection rule or import Sigma rules to start alerting."
+            />
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Title</th>
+                    <th>Severity</th>
+                    <th>Status</th>
+                    <th>ATT&amp;CK</th>
+                    <th>Version</th>
+                    <th>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                </thead>
+                <tbody>
+                  {items.map((rule) => (
+                    <tr key={rule.id}>
+                      <td className="mono">
+                        {rule.id}
+                        {rule.builtin ? <div className="muted small-meta">built-in</div> : null}
+                        {rule.exclusions && rule.exclusions.length > 0 ? (
+                          <div className="muted small-meta">{rule.exclusions.length} excl.</div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <div className="cell-title">{rule.title}</div>
+                        {rule.condition ? (
+                          <code className="muted small-meta">{rule.condition}</code>
+                        ) : null}
+                      </td>
+                      <td>
+                        <SeverityBadge severity={rule.severity} />
+                      </td>
+                      <td>
+                        <span className={`status-pill rule-status-${rule.status}`}>{rule.status}</span>
+                      </td>
+                      <td className="mono">{rule.attack.join(', ') || '—'}</td>
+                      <td className="mono">v{rule.version}</td>
+                      <td>
+                        <div className="row-actions">
+                          {canTest ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => {
+                                  setTestingRule(rule);
+                                  setTestResult(null);
+                                  setTestError(null);
+                                }}
+                              >
+                                Test
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => {
+                                  setReplayTargetRuleId(rule.id);
+                                  setTab('replay');
+                                }}
+                              >
+                                Replay
+                              </button>
+                            </>
+                          ) : null}
+                          {isAdmin ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => openEditModal(rule)}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => handleToggleStatus(rule)}
+                              >
+                                {rule.status === 'disabled' ? 'Enable' : 'Disable'}
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : null}
 
       {(creatingRule || editingRule) && (
         <div

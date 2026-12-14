@@ -228,8 +228,8 @@
         "Run full uv run pytest -v, cd frontend; npm run build; npx tsc --noEmit, and graphify update ."
       ],
       "priority": 18,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Completed React UI Part 2: DetectionPanels + RulesPage (Sigma YAML/ZIP importer + bulk enable, MITRE ATT&CK coverage heatmap + JSON export, historical rule replay + exclusions, 14-day baselines + Mark Expected), CasesPage (Kanban/List, SLA check, notes, FP suggested_exclusion apply, Technical/Management/Compliance reports in PDF/HTML/MD/JSON with SHA-256), PlaybooksPage (create, dry-run, approval gate, rollback, safety allowlist), ContextPage (Assets + CSV import + PII toggle, Threat Intel IOCs/CSV/STIX/connectors, SVG Geo Attack Map with Demo Mode), CompliancePage (DPDP Act + CERT-In 180d retention/checklist/6h reporting/NTP/audit hash-chain), NotificationsPage, SystemPage (Health + Setup Wizard), Sidebar/App/ShortcutHelpModal wiring, README/AGENTS/graphify updates, and full build + pytest verification."
     }
   ]
 }

@@ -1330,3 +1330,189 @@ textarea {
 :root[data-theme='light'] .form-error {
   color: #991b1b;
 }
+
+/* US-018: MITRE heatmap, Replay chart, Baseline maturity, Kanban board, Geo Threat Map */
+.mitre-matrix {
+  display: flex;
+  gap: var(--sp-2);
+  overflow-x: auto;
+  padding-bottom: var(--sp-2);
+}
+
+.mitre-tactic-col {
+  min-width: 170px;
+  flex: 1 0 170px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.mitre-tactic-head {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mitre-tech-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.mitre-cell {
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg);
+}
+
+.mitre-cell.heat-0 {
+  opacity: 0.65;
+  background: var(--panel-alt);
+}
+
+.mitre-cell.heat-1 {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.mitre-cell.heat-2 {
+  background: rgba(74, 222, 128, 0.18);
+  border-color: rgba(74, 222, 128, 0.5);
+}
+
+.mitre-cell-selected {
+  outline: 2px solid var(--accent);
+}
+
+.mitre-cell-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.mitre-cell-name {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.mitre-cell-hits {
+  font-size: 11px;
+  color: var(--high);
+  font-weight: 600;
+}
+
+.mini-bar-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  overflow-x: auto;
+  padding: var(--sp-3);
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.mini-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 42px;
+}
+
+.mini-bar-track {
+  width: 18px;
+  height: 76px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.mini-bar-fill {
+  width: 100%;
+  background: var(--accent);
+  min-height: 2px;
+}
+
+.progress-track {
+  height: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--online);
+}
+
+.kanban-board {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(210px, 1fr));
+  gap: var(--sp-3);
+  overflow-x: auto;
+  align-items: start;
+}
+
+.kanban-col {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.kanban-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kanban-card {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  cursor: pointer;
+}
+
+.kanban-card:hover {
+  border-color: var(--accent);
+}
+
+.world-map-wrap {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: var(--sp-2);
+}
+
+.world-map-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.map-marker {
+  cursor: pointer;
+}

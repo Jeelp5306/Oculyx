@@ -1,17 +1,25 @@
-# Hybrid SIEM Dashboard (v1 MVP)
+# Hybrid SIEM Dashboard (v1 MVP + v2 SOC & India Compliance)
 
-Self-hosted Hybrid SIEM for Windows and Linux endpoints featuring mTLS device enrolment, OS log normalisation, MITRE ATT&CK v19 detection (`R001`–`R008` + custom rules), TOTP MFA + RBAC dashboard API, and a dark-mode React SOC console.
+Self-hosted Hybrid SIEM for Windows and Linux endpoints featuring mTLS device enrolment, OS log normalisation, MITRE ATT&CK v19 detection (`R001`–`R008` + Sigma YAML/ZIP import + historical replay + behavioral baselines), incident chaining & redacted AI/template explanations, playbook automation & case management, threat intel & Geo attack map, DPDP Act & CERT-In compliance, multi-channel notifications, and a dark/light React SOC console.
 
 ## Repository Layout
 - `siem/` — Backend package:
   - `schema.py` — Common Event Schema v1.0 (`NormalizedEvent`, UTC normalization, UTF-8 byte truncation, clock-skew flagging, deterministic `event_id`).
   - `normaliser.py` — Parsers for `linux.journald`, `linux.auditd`, and `windows.eventlog` with DLQ fallback and newline escaping (`S-05`).
-  - `detection.py` — `DetectionEngine` (`R001`–`R008`, custom DSL rules, 1h alert grouping, crown-jewel escalation, `R008` silence detection).
-  - `ca.py` & `storage.py` — Internal CA (`CN=device_id`), single-use enrolment tokens, SQLite local/CI storage, append-only `audit_logs`.
-  - `agent_api.py` & `dashboard_api.py` & `auth.py` — Separated agent mTLS surface (`/v1/enroll`, `/v1/certificates/renew`, `/v1/ingest`, `/v1/heartbeat`) and dashboard MFA/RBAC surface.
+  - `detection.py` — `DetectionEngine` (`R001`–`R008`, custom DSL rules, `STARTSWITH`/`ENDSWITH`, exclusions, 1h alert grouping, crown-jewel/criticality/PII escalation, `R008` silence detection, `summarize_replay`).
+  - `sigma.py` & `baselines.py` — Sigma YAML/ZIP rule importer & bulk enable, MITRE ATT&CK coverage matrix, and 14-day per-entity anomaly baselines (`login_hours`, `source_countries`, `hosts_accessed`, `event_volume`, `rare_processes`).
+  - `incidents.py` & `explainer.py` — Alert-to-incident chaining, merge/split, one-click entity investigation, and secret/PII-redacted explanation engine (`SIEM_LLM_URL` or deterministic template fallback).
+  - `nl_search.py` — Safe NL-to-Query-DSL translator, allowlisted parameterized event search, saved searches, and dashboard layouts.
+  - `intel.py` — Asset inventory & criticality, IOC matching with TTL cache, CSV/STIX 2.1 import, Fernet-encrypted connectors (`abuseipdb`, `otx`, `virustotal`, `misp`), and aggregated Geo attack map (`demo=true|false`).
+  - `playbooks.py`, `cases.py`, `notifier.py` — Approval-gated & reversible playbooks with safety allowlist, case management with severity SLAs & PDF/HTML/Markdown/JSON reports, and throttled notifications (`webhook`, `email`, `slack`, `telegram`, `whatsapp`) with HMAC-signed Telegram ack callbacks.
+  - `compliance.py` — DPDP Act (fiduciary inventory, breach workflow, controls matrix, consent/rights log, readiness export), CERT-In (180-day retention & enforcement proof, log-source checklist, 6h incident tracker/export, NTP clock-skew check, SHA-256 audit hash chain), one-server health, and first-run setup wizard.
+  - `ca.py` & `storage.py` — Internal CA (`CN=device_id`), single-use enrolment tokens, SQLite local/CI storage with SHA-256 hash-chained append-only `audit_logs`, and `dead_letters`.
+  - `agent_api.py` & `dashboard_api.py` & `auth.py` — Separated agent mTLS surface (`/v1/enroll`, `/v1/certificates/renew`, `/v1/ingest`, `/v1/heartbeat`) and TOTP MFA + RBAC + MSSP tenant-isolated dashboard surface.
   - `adapters.py` — `OpenSearchAdapter` (daily `siem-events-YYYY.MM.DD` indexing by `event_id`, plain-text `multi_match` search, 180-day index pruning), Kafka/Redpanda envelope & `InMemoryTopicBus`, and `PipelineWorker`.
   - `server.py` — FastAPI entrypoint serving the dashboard/SPA (`8000`) and agent listener (`8443`).
-- `frontend/` — Vite + React + TypeScript dark-mode SOC dashboard.
+- `frontend/` — Vite + React + TypeScript SOC console:
+  - Role-based homes (`Analyst`, `Manager`, `CISO`) with customizable layouts, Dark/Light theme, Compact/Comfortable density, MSSP tenant switcher, and keyboard shortcuts (`/`, `g+key`, `j/k`, `?`).
+  - Views: Overview, Incidents, Alerts (with `AlertDrawer` & `ExplainPanel`), Log Explorer (NL + DSL + Saved Searches), Cases (Kanban/List + SLA + Reports), Playbooks (Dry-Run/Approval/Rollback + Allowlist), Detection & Rules (Rules, Sigma Importer, MITRE ATT&CK Heatmap, Historical Replay, Baselines), Assets & Intel (Asset Inventory, Threat Intel, Geo Attack Map with Demo Mode), Devices, India Compliance (DPDP Act + CERT-In), Notifications, Health & Setup Wizard, Reports, Settings, and Audit Trail.
 - `agents/linux/` & `agents/windows/` — Ready-to-use Fluent Bit configs, `auditd` rules (`siem.rules`), and enrolment scripts (`enroll.sh`, `enroll.ps1`).
 - `docs/` — Architecture, API, schema, detection rules, UI, agent setup, and test specifications.
 - `tests/` — Pytest unit, integration, security (`S-01`–`S-06`), attack scenario (`A-01`–`A-07`), and E2E (`tests/test_e2e_v1.py`) suites.

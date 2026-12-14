@@ -771,8 +771,8 @@ export function OverviewPage({
           <section key={widgetId} className="panel stack-md">
             <div className="panel-head" style={{ marginBottom: 0 }}>
               <h2>India Compliance Overview (DPDP &amp; CERT-In)</h2>
-              <button type="button" className="link-btn" onClick={() => onNavigate('reports')}>
-                View reports →
+              <button type="button" className="link-btn" onClick={() => onNavigate('compliance')}>
+                View compliance →
               </button>
             </div>
             <div className="grid-2">
@@ -790,7 +790,7 @@ export function OverviewPage({
                 <dt>Retention Policy</dt>
                 <dd>
                   {certin
-                    ? `${certin.retention.retention_days}d (${certin.retention.compliant_180d ? 'CERT-In 180d OK' : 'Below 180d'})`
+                    ? `${certin.retention.retention_days}d (${certin.retention.compliant ? 'CERT-In 180d OK' : 'Below 180d'})`
                     : '—'}
                 </dd>
                 <dt>NTP Clock Sync</dt>

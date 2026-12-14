@@ -32,8 +32,14 @@ export type NavSection =
   | 'incidents'
   | 'alerts'
   | 'logs'
+  | 'cases'
+  | 'playbooks'
   | 'devices'
   | 'rules'
+  | 'context'
+  | 'compliance'
+  | 'notifications'
+  | 'system'
   | 'reports'
   | 'settings'
   | 'audit';
@@ -103,8 +109,15 @@ export interface AlertRecord {
   history: AlertHistoryEntry[];
 }
 
+export interface RuleExclusion {
+  field: string;
+  value: string;
+  op: 'equals' | 'contains' | 'startswith' | 'endswith';
+}
+
 export interface RuleRecord {
   id: string;
+  tenant_id?: string;
   title: string;
   version: number;
   status: RuleStatus;
@@ -116,6 +129,9 @@ export interface RuleRecord {
   window_seconds: number | null;
   threshold: number;
   false_positives: string[];
+  exclusions?: RuleExclusion[];
+  logsource?: Record<string, string>;
+  tags?: string[];
   test: string;
   playbook: string;
   builtin: boolean;
@@ -525,29 +541,673 @@ export interface DPDPSummary {
 
 export interface CertinSummary {
   tenant_id: string;
+  generated_at?: string;
+  incident_categories?: Array<{ id: string; label: string; description: string }>;
   reporting_tracker: Array<{
     target_type: string;
     id: string;
+    tenant_id?: string;
     title: string;
     severity: string;
+    status?: string;
+    certin_category?: string;
+    detected_at?: string;
+    deadline_utc?: string;
     overdue: boolean;
     seconds_remaining: number;
   }>;
   checklist: {
+    tenant_id?: string;
+    checked_at?: string;
+    items?: CertinChecklistItem[];
     completeness_percent: number;
     required_completeness_percent: number;
     missing_required_sources: string[];
+    missing_optional_sources?: string[];
   };
+  retention: RetentionStatus;
+  ntp: NTPClockSkewSummary;
+  audit_proof: AuditChainProof;
+}
+
+/* --- F2.1 / F2.2 / F2.3 / F2.4 Detection, Sigma, MITRE, Replay & Baselines --- */
+export interface SigmaUnsupportedItem {
+  title: string;
+  id: string | null;
+  source: string;
+  reason: string;
+}
+
+export interface SigmaImportResponse {
+  imported_count: number;
+  unsupported_count: number;
+  imported: RuleRecord[];
+  unsupported: SigmaUnsupportedItem[];
+  rules_version: number;
+}
+
+export interface SigmaBulkEnableResponse {
+  updated_count: number;
+  rule_ids: string[];
+  status: RuleStatus;
+}
+
+export interface MitreRuleRef {
+  id: string;
+  title: string;
+  status: string;
+  severity: Severity;
+  data_source: string[];
+}
+
+export interface MitreTechniqueCell {
+  technique_id: string;
+  name: string;
+  tactic: string;
+  enabled_rule_count: number;
+  covered: boolean;
+  recent_hits: number;
+  data_sources: string[];
+  rules: MitreRuleRef[];
+}
+
+export interface MitreTacticColumn {
+  id: string;
+  name: string;
+  techniques: MitreTechniqueCell[];
+}
+
+export interface MitreCoverageResponse {
+  tactics: MitreTacticColumn[];
+  cells: Record<string, MitreTechniqueCell>;
+  available_sources: string[];
+  applied_sources: string[];
+  summary: {
+    total_techniques: number;
+    covered_techniques: number;
+    blind_spots: number;
+    coverage_pct: number;
+  };
+  generated_at: string;
+}
+
+export interface RuleReplaySampleEvent {
+  event_id: string;
+  event_time: string;
+  device_id: string;
+  device_hostname: string;
+  user: string | null;
+  target_user: string | null;
+  src_ip: string | null;
+  source: string;
+  event_code: string | null;
+  action: string;
+  command_line: string | null;
+  object_name: string | null;
+  message: string;
+}
+
+export interface RuleReplaySummary {
+  rule_id: string;
+  rule_title: string;
+  days: number;
+  from: string;
+  to: string;
+  events_scanned: number;
+  hit_count: number;
+  alert_count: number;
+  estimated_alerts_per_day: number;
+  hits_per_day: Array<{ date: string; count: number }>;
+  top_entities: Array<{ entity_type: string; entity: string; count: number }>;
+  sample_events: RuleReplaySampleEvent[];
+}
+
+export type BaselineMetric =
+  | 'login_hours'
+  | 'source_countries'
+  | 'hosts_accessed'
+  | 'event_volume'
+  | 'rare_processes';
+
+export interface BaselineRecord {
+  id?: string;
+  tenant_id: string;
+  entity_type: string;
+  entity_id: string;
+  metric: BaselineMetric | string;
+  window: string;
+  stats: Record<string, unknown>;
+  sample_days: number;
+  learning_days: number;
+  maturity_days: number;
+  is_mature: boolean;
+  maturity_pct: number;
+  updated_at: string;
+}
+
+export interface BaselineAnomalyItem {
+  alert_id: string;
+  rule_id: string;
+  metric: string;
+  entity_type: string;
+  entity_id: string;
+  why: string;
+  reason: string;
+  usual: unknown;
+  observed: unknown;
+}
+
+export interface BaselineEvaluateResponse {
+  evaluated_events: number;
+  updated_baselines: number;
+  anomaly_count: number;
+  anomalies: BaselineAnomalyItem[];
+  alerts: AlertRecord[];
+  baselines: BaselineRecord[];
+  evaluated_at: string;
+}
+
+/* --- F3.1 Playbooks --- */
+export type PlaybookAction =
+  | 'block_ip'
+  | 'disable_user'
+  | 'isolate_host'
+  | 'notify'
+  | 'create_ticket'
+  | 'run_enrichment';
+
+export interface PlaybookStep {
+  action: PlaybookAction;
+  target_type?: string;
+  target?: string | null;
+  params?: Record<string, unknown>;
+}
+
+export interface PlaybookRecord {
+  id: string;
+  tenant_id: string;
+  name: string;
+  trigger: {
+    rule_ids?: string[];
+    severities?: string[];
+    entity_types?: string[];
+  };
+  steps: PlaybookStep[];
+  enabled: boolean;
+  auto_approve: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlaybookRunRecord {
+  id: string;
+  tenant_id: string;
+  playbook_id: string;
+  alert_id: string | null;
+  incident_id: string | null;
+  target_type: string;
+  target: string;
+  status: string;
+  dry_run: boolean;
+  approver: string | null;
+  approved_at: string | null;
+  rollback: {
+    steps?: Array<Record<string, unknown>>;
+    planned_steps?: Array<Record<string, unknown>>;
+  };
+  rolled_back_by: string | null;
+  rolled_back_at: string | null;
+  log: Array<Record<string, unknown>>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlaybookAllowlistEntry {
+  id: string;
+  tenant_id: string;
+  entity_type: 'ip' | 'cidr' | 'host' | 'device' | 'user' | 'account' | string;
+  value: string;
+  reason: string;
+  created_by: string;
+  created_at: string;
+}
+
+/* --- F3.2 / F3.3 Cases & Reports --- */
+export type CaseStatus = 'open' | 'investigating' | 'contained' | 'resolved' | 'closed';
+export type CaseResolutionType = 'true_positive' | 'benign_positive' | 'false_positive' | 'duplicate';
+
+export interface SuggestedExclusion {
+  rule_id: string;
+  field: string;
+  op: 'equals' | 'contains' | 'startswith' | 'endswith';
+  value: string;
+  reason: string;
+  apply_endpoint: string;
+  candidates?: Array<{ rule_id: string; field: string; op: string; value: string }>;
+}
+
+export interface CaseNoteRecord {
+  id: string;
+  tenant_id: string;
+  case_id: string;
+  author: string;
+  body: string;
+  note_type: string;
+  attachments: Array<Record<string, unknown>>;
+  created_at: string;
+}
+
+export interface CaseRecord extends CaseSummaryRecord {
+  tenant_id: string;
+  description: string;
+  status: CaseStatus;
+  tags: string[];
+  incident_id: string | null;
+  alert_ids: string[];
+  resolution_type: CaseResolutionType | null;
+  resolution_notes: string | null;
+  sla_target_minutes: number;
+  sla_breached_at: string | null;
+  resolved_at: string | null;
+  closed_at: string | null;
+  suggested_exclusion: SuggestedExclusion | null;
+  created_by: string;
+}
+
+export interface CaseDetail extends CaseRecord {
+  notes: CaseNoteRecord[];
+}
+
+export interface CaseReportJSON {
+  case_id: string;
+  title: string;
+  template: 'technical' | 'management' | 'compliance';
+  generated_at: string;
+  evidence_sha256: string;
+  tenant: { id: string; name: string; branding: Record<string, unknown> };
+  summary: Record<string, unknown>;
+  sla: Record<string, unknown>;
+  affected_entities: {
+    hosts: string[];
+    users: string[];
+    mitre_techniques: string[];
+    holds_personal_data: boolean;
+  };
+  timeline: Array<{ timestamp: string; kind: string; summary: string }>;
+  actions_taken: PlaybookRunRecord[];
+  notes: CaseNoteRecord[];
+  recommendations: string[];
+  executive_brief?: string;
+  compliance?: Record<string, unknown>;
+}
+
+/* --- F5.x Assets, Threat Intel & Threat Map --- */
+export interface AssetRecord {
+  id: string;
+  tenant_id: string;
+  hostname: string;
+  ips: string[];
+  owner: string | null;
+  os: string;
+  asset_type: string;
+  environment: string;
+  criticality: number;
+  tags: string[];
+  holds_personal_data: boolean;
+  dpdp_metadata: Record<string, unknown>;
+  is_known: boolean;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface AssetDetail extends AssetRecord {
+  alerts: AlertRecord[];
+  log_sources: string[];
+}
+
+export interface IOCRecord {
+  id: string;
+  tenant_id: string;
+  indicator_type: 'ip' | 'domain' | 'hash' | string;
+  indicator: string;
+  source: string;
+  confidence: number;
+  tags: string[];
+  ttl_seconds: number;
+  expires_at: string | null;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface IntelConnectorRecord {
+  id?: string;
+  tenant_id: string;
+  provider: 'abuseipdb' | 'otx' | 'virustotal' | 'misp' | string;
+  enabled: boolean;
+  has_api_key: boolean;
+  api_key: string | null;
+  base_url: string | null;
+  rate_limit_per_min: number;
+  ttl_seconds: number;
+  config: Record<string, unknown>;
+  updated_at?: string;
+}
+
+export interface ThreatMapLocation {
+  country: string;
+  country_name: string;
+  city: string;
+  lat: number;
+  lon: number;
+  is_internal: boolean;
+  count: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  unique_ips: number;
+}
+
+export interface ThreatMapFeedItem {
+  event_id: string;
+  event_time: string;
+  src_ip: string;
+  country: string;
+  city: string;
+  severity: Severity | string;
+  category: string;
+  message: string;
+}
+
+export interface ThreatMapResponse {
+  demo: boolean;
+  window: string;
+  generated_at: string;
+  locations: ThreatMapLocation[];
+  live_feed: ThreatMapFeedItem[];
+  summary: {
+    total_events: number;
+    unique_ips: number;
+    countries_count: number;
+  };
+}
+
+/* --- F4.x India Compliance (DPDP & CERT-In), Retention, Health & Setup --- */
+export interface DPDPInventoryItem {
+  asset_id: string;
+  tenant_id: string;
+  hostname: string;
+  ips: string[];
+  owner: string | null;
+  environment: string;
+  criticality: number;
+  purpose: string;
+  data_categories: string[];
+  retention_days: number;
+  lawful_basis: string;
+  open_alerts_count: number;
+  last_seen: string | null;
+}
+
+export interface DPDPControlItem {
+  id: string;
+  obligation: string;
+  status: 'met' | 'partial' | 'gap';
+  evidence: string;
+}
+
+export interface DPDPBreachRecord {
+  id: string;
+  tenant_id: string;
+  source_type: string;
+  source_id: string | null;
+  title: string;
+  description: string;
+  severity: string;
+  status: 'detected' | 'assessed' | 'board_notified' | 'principals_notified' | 'closed' | string;
+  affected_assets: string[];
+  data_categories: string[];
+  affected_principals_count: number;
+  detected_at: string;
+  certin_deadline_at: string;
+  dpb_deadline_at: string;
+  principals_deadline_at: string;
+  board_notified_at: string | null;
+  principals_notified_at: string | null;
+  closed_at: string | null;
+  notes: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  certin_seconds_remaining: number;
+  certin_overdue: boolean;
+  dpb_seconds_remaining: number;
+  dpb_overdue: boolean;
+  principals_seconds_remaining: number;
+  principals_overdue: boolean;
+}
+
+export interface DPDPConsentRecord {
+  id: string;
+  tenant_id: string;
+  principal_ref: string;
+  request_type: 'access' | 'correction' | 'erasure' | 'grievance' | string;
+  status: 'open' | 'in_progress' | 'fulfilled' | 'rejected' | string;
+  purpose: string;
+  details: string;
+  due_at: string;
+  fulfilled_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  seconds_remaining: number;
+  sla_overdue: boolean;
+}
+
+export interface DPDPFullSummary extends DPDPSummary {
+  generated_at: string;
+  fiduciary: Record<string, unknown>;
+  inventory: DPDPInventoryItem[];
+  breaches: DPDPBreachRecord[];
+  consents: DPDPConsentRecord[];
+  controls: DPDPControlItem[];
+  met_count: number;
+  partial_count: number;
+}
+
+export interface CertinChecklistItem {
+  key: string;
+  label: string;
+  required_by_certin: boolean;
+  description: string;
+  event_count: number;
+  device_count: number;
+  last_seen: string | null;
+  selected_in_wizard: boolean;
+  status: 'present' | 'stale' | 'missing';
+}
+
+export interface RetentionStatus {
+  tenant_id: string;
+  retention_days: number;
+  hot_days: number;
+  warm_days: number;
+  archive_enabled: boolean;
+  last_enforced_at: string | null;
+  last_pruned_count: number;
+  updated_by: string;
+  updated_at: string;
+  required_minimum_days: number;
+  compliant: boolean;
+  cutoff_utc: string;
+  audit_logs_preserved: boolean;
+  total_events: number;
+  oldest_event_at: string | null;
+  newest_event_at: string | null;
+  expired_events: number;
+  dead_letters_count: number;
+  audit_logs_count: number;
+}
+
+export interface RetentionEnforceProof {
+  tenant_id: string;
+  retention_days: number;
+  compliant: boolean;
+  cutoff_utc: string;
+  enforced_at: string;
+  pruned_events: number;
+  pruned_dead_letters: number;
+  retained_events: number;
+  oldest_event_at: string | null;
+  newest_event_at: string | null;
+  audit_logs_preserved: boolean;
+  audit_logs_count: number;
+}
+
+export interface NTPClockSkewSummary {
+  status: string;
+  system_utc: string;
+  threshold_seconds: number;
+  clock_skew_events: number;
+  affected_devices_count: number;
+  affected_devices: Array<{ device_id: string; count: number; latest_at: string }>;
+  ntp_recommendation: string;
+}
+
+export interface AuditChainProof {
+  valid: boolean;
+  checked_entries: number;
+  triggers_present: boolean;
+  head_hash: string | null;
+  tampered_ids: number[];
+  tenant_id?: string;
+  verified_at?: string;
+}
+
+export interface SystemHealthResponse {
+  status: 'healthy' | 'degraded' | string;
+  tenant_id: string;
+  checked_at: string;
+  disk: {
+    path: string;
+    total_bytes: number;
+    used_bytes: number;
+    free_bytes: number;
+    used_percent: number;
+  };
+  memory: {
+    total_bytes: number | null;
+    available_bytes: number | null;
+    used_percent: number | null;
+  };
+  database: {
+    backend: string;
+    mode: string;
+    size_bytes: number;
+    query_latency_ms: number;
+  };
+  ingest: {
+    total_events: number;
+    events_24h: number;
+    events_per_minute_24h: number;
+    dead_letters_count: number;
+    open_alerts: number;
+  };
+  devices: {
+    total: number;
+    by_status: Record<DeviceStatus, number>;
+  };
+  ca_mtls: {
+    mtls_enforced: boolean;
+    ca_files_present: boolean;
+    active_device_certs: number;
+    expiring_soon_certs: number;
+  };
+  ntp: NTPClockSkewSummary;
   retention: {
     retention_days: number;
-    compliant_180d: boolean;
+    compliant: boolean;
+    last_enforced_at: string | null;
   };
-  ntp: {
-    status: string;
-    skew_events?: number;
-  };
-  audit_proof: {
+  audit_chain: {
     valid: boolean;
     checked_entries: number;
+    tampered_ids: number[];
   };
+}
+
+export interface SetupWizardState {
+  tenant_id: string;
+  completed: boolean;
+  current_step: number;
+  steps: Record<string, boolean>;
+  auto_checks: {
+    admin_mfa: boolean;
+    retention_180d: boolean;
+    dpdp_fiduciary: boolean;
+    first_device: boolean;
+    alert_channel: boolean;
+  };
+  selected_sources: string[];
+  fiduciary: {
+    organization_name?: string;
+    dpo_name?: string;
+    dpo_email?: string;
+  };
+  retention_days: number;
+  retention_compliant: boolean;
+  onboarding_snippets: {
+    linux_enroll: string;
+    linux_ship: string;
+    windows_enroll: string;
+    windows_ship: string;
+  };
+  updated_by: string;
+  updated_at: string;
+}
+
+/* --- F6.4 Notifications --- */
+export type NotificationChannelType = 'webhook' | 'email' | 'slack' | 'telegram' | 'whatsapp';
+
+export interface NotificationChannelRecord {
+  id: string;
+  tenant_id: string;
+  name: string;
+  channel_type: NotificationChannelType;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  has_secrets: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationRuleRecord {
+  id: string;
+  tenant_id: string;
+  name: string;
+  channel_id: string;
+  enabled: boolean;
+  severities: string[];
+  rule_ids: string[];
+  asset_tags: string[];
+  throttle_max_count: number;
+  throttle_window_seconds: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  tenant_id: string;
+  channel_id: string;
+  rule_id: string | null;
+  channel_type: NotificationChannelType | string;
+  dedup_key: string;
+  target_type: string;
+  target_id: string;
+  status: 'sent' | 'throttled' | 'failed' | string;
+  payload: Record<string, unknown>;
+  error_message: string | null;
+  attempts: number;
+  created_at: string;
 }
