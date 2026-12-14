@@ -252,3 +252,13 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - Computing incident severity by comparing `alert.severity` against the rule's baseline `rule.severity` prevents double-escalating alerts that `DetectionEngine` already boosted for crown-jewel/high-criticality assets.
   - Register `/entities/{entity_type}/{value}/timeline` before `/entities/{entity_type}/{value}` in FastAPI so the `/timeline` suffix is matched unambiguously.
 ---
+
+## 2026-12-14 - US-013
+- Created `siem/nl_search.py` (`F1.4`): strict `QueryDSL`/`QueryFilter` models (`extra="forbid"`, `ALLOWED_FIELDS`, `ALLOWED_OPS`), `render_dsl_text`, deterministic `translate_nl_to_dsl` supporting 24+ analyst phrases (failed/successful logins, geo/outside India/country, OS, severity, users, IPs, hosts, event codes, encoded PowerShell, account/group/service/task/audit actions, relative/today time ranges, limit/sort, safe `q` fallback), optional `SIEM_LLM_URL` translator strictly validated via `QueryDSL.model_validate` (rejecting invalid LLM output and logging to `nl_search_failures`), and `execute_dsl_search` (parameterized SQL + `GeoResolver` evaluation for `country`/`external_ip`).
+- Extended `siem/storage.py` with `saved_searches`, `dashboard_layouts`, and `nl_search_failures` tables, strictly parameterized `query_events_dsl`, and CRUD/failure helpers.
+- Extended `siem/dashboard_api.py` with tenant-scoped CSRF-protected `POST /v1/search/nl`, `POST /v1/search`, `GET/POST/DELETE /v1/saved-searches`, and `GET/PUT /v1/layouts` (with audit logging).
+- Added `tests/test_nl_search_and_layouts.py` covering 24 NL phrases, DSL/LLM injection rejection, `nl_search_failures` logging, tenant isolation, saved searches CRUD, and layout persistence (83 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - `Storage.persist_ingest_batch` takes `received_at=...` (not `now=...`).
+  - `resolve_tenant_scope` rejects cross-tenant `?tenant_id=...` queries from non-MSSP users with `403 Forbidden` rather than silently rewriting to their own tenant.
+---

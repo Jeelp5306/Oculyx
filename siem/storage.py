@@ -380,6 +380,40 @@ CREATE TABLE IF NOT EXISTS alert_explanations (
     payload_json TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_username TEXT NOT NULL,
+    name TEXT NOT NULL,
+    dsl_json TEXT NOT NULL,
+    shared INTEGER NOT NULL DEFAULT 0,
+    pin_as_widget INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_saved_searches_tenant ON saved_searches(tenant_id, owner_username);
+
+CREATE TABLE IF NOT EXISTS dashboard_layouts (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    owner_username TEXT NOT NULL,
+    name TEXT NOT NULL,
+    layout_json TEXT NOT NULL,
+    shared INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dashboard_layouts_tenant ON dashboard_layouts(tenant_id, owner_username);
+
+CREATE TABLE IF NOT EXISTS nl_search_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    username TEXT NOT NULL,
+    raw_text TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -2958,3 +2992,305 @@ class Storage:
                 (cache_key, tenant_id, json.dumps(to_store), ts_iso),
             )
             self._conn.commit()
+
+    def query_events_dsl(
+        self,
+        *,
+        tenant_id: str | None,
+        time_from: datetime,
+        time_to: datetime,
+        filters: Sequence[Any],
+        require_src_ip: bool = False,
+        limit: int = 50,
+        sort: str = "desc",
+    ) -> tuple[list[NormalizedEvent], int]:
+        """Strictly parameterized event query from validated QueryFilter objects."""
+        col_map: dict[str, tuple[str, bool]] = {
+            "severity": ("LOWER(severity)", True),
+            "os": ("LOWER(os)", True),
+            "device_id": ("device_id", False),
+            "hostname": ("LOWER(COALESCE(json_extract(event_json, '$.device.hostname'), ''))", True),
+            "user": ("LOWER(COALESCE(user, ''))", True),
+            "target_user": ("LOWER(COALESCE(json_extract(event_json, '$.target_user'), ''))", True),
+            "src_ip": ("COALESCE(src_ip, '')", False),
+            "event_code": ("COALESCE(event_code, '')", False),
+            "source": ("LOWER(source)", True),
+            "category": ("LOWER(category)", True),
+            "action": ("LOWER(action)", True),
+        }
+
+        clauses = ["event_time_sort >= ?", "event_time_sort <= ?"]
+        params: list[Any] = [_sort_ts(time_from), _sort_ts(time_to)]
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if require_src_ip:
+            clauses.append("src_ip IS NOT NULL AND src_ip != ''")
+
+        for flt in filters:
+            field = str(flt.field)
+            op = str(flt.op)
+            val = flt.value
+            if field == "q":
+                q_cols = (
+                    "LOWER(message)",
+                    "LOWER(raw)",
+                    "LOWER(COALESCE(user, ''))",
+                    "LOWER(COALESCE(src_ip, ''))",
+                    "LOWER(COALESCE(event_code, ''))",
+                    "LOWER(device_id)",
+                    "LOWER(source)",
+                    "LOWER(COALESCE(json_extract(event_json, '$.device.hostname'), ''))",
+                    "LOWER(COALESCE(json_extract(event_json, '$.target_user'), ''))",
+                    "LOWER(COALESCE(json_extract(event_json, '$.process.command_line'), ''))",
+                )
+                if op == "in":
+                    or_groups: list[str] = []
+                    for item in val:
+                        pat = f"%{_escape_like(str(item).lower())}%"
+                        or_groups.append("(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in q_cols) + ")")
+                        params.extend([pat] * len(q_cols))
+                    clauses.append("(" + " OR ".join(or_groups) + ")")
+                else:
+                    pat = f"%{_escape_like(str(val).lower())}%"
+                    expr = "(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in q_cols) + ")"
+                    clauses.append(f"NOT {expr}" if op == "neq" else expr)
+                    params.extend([pat] * len(q_cols))
+                continue
+
+            if field not in col_map:
+                raise ValueError(f"Unsupported SQL filter field: {field!r}")
+            col_expr, lower_val = col_map[field]
+            if op == "eq":
+                clauses.append(f"{col_expr} = ?")
+                params.append(str(val).lower() if lower_val else str(val))
+            elif op == "neq":
+                clauses.append(f"{col_expr} != ?")
+                params.append(str(val).lower() if lower_val else str(val))
+            elif op == "contains":
+                expr = col_expr if lower_val else f"LOWER({col_expr})"
+                clauses.append(f"{expr} LIKE ? ESCAPE '\\'")
+                params.append(f"%{_escape_like(str(val).lower())}%")
+            elif op == "in":
+                items = [str(v).lower() if lower_val else str(v) for v in val]
+                ph = ",".join("?" for _ in items)
+                clauses.append(f"{col_expr} IN ({ph})")
+                params.extend(items)
+            else:
+                raise ValueError(f"Unsupported SQL filter op: {op!r}")
+
+        where_sql = " AND ".join(clauses)
+        order_dir = "ASC" if sort == "asc" else "DESC"
+        with self._lock:
+            total = int(
+                self._conn.execute(
+                    f"SELECT COUNT(*) FROM events WHERE {where_sql}",
+                    tuple(params),
+                ).fetchone()[0]
+            )
+            rows = self._conn.execute(
+                f"SELECT event_json FROM events WHERE {where_sql} "
+                f"ORDER BY event_time_sort {order_dir}, event_id {order_dir} LIMIT ?",
+                tuple([*params, limit]),
+            ).fetchall()
+        return [NormalizedEvent.model_validate_json(r["event_json"]) for r in rows], total
+
+    def record_nl_search_failure(
+        self,
+        *,
+        tenant_id: str,
+        username: str,
+        raw_text: str,
+        reason: str,
+        now: datetime | None = None,
+    ) -> None:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO nl_search_failures (tenant_id, username, raw_text, reason, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (tenant_id, username, raw_text[:1000], reason[:500], ts_iso),
+            )
+            self._conn.commit()
+
+    def list_nl_search_failures(self, *, tenant_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM nl_search_failures"
+        params: list[Any] = []
+        if tenant_id is not None:
+            sql += " WHERE tenant_id = ?"
+            params.append(tenant_id)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "tenant_id": str(r["tenant_id"]),
+                "username": str(r["username"]),
+                "raw_text": str(r["raw_text"]),
+                "reason": str(r["reason"]),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        ]
+
+    @staticmethod
+    def _row_to_saved_search(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "owner_username": str(row["owner_username"]),
+            "name": str(row["name"]),
+            "dsl": json.loads(row["dsl_json"]),
+            "shared": bool(row["shared"]),
+            "pin_as_widget": bool(row["pin_as_widget"]),
+            "created_at": str(row["created_at"]),
+        }
+
+    def list_saved_searches(self, *, tenant_id: str | None, username: str) -> list[dict[str, Any]]:
+        clauses = ["(owner_username = ? OR shared = 1)"]
+        params: list[Any] = [username]
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM saved_searches WHERE {' AND '.join(clauses)} ORDER BY created_at DESC",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_saved_search(r) for r in rows]
+
+    def get_saved_search(self, search_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
+        sql = "SELECT * FROM saved_searches WHERE id = ?"
+        params: list[Any] = [search_id]
+        if tenant_id is not None:
+            sql += " AND tenant_id = ?"
+            params.append(tenant_id)
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
+        return self._row_to_saved_search(row) if row is not None else None
+
+    def create_saved_search(
+        self,
+        *,
+        tenant_id: str,
+        owner_username: str,
+        name: str,
+        dsl_dict: dict[str, Any],
+        shared: bool = False,
+        pin_as_widget: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        sid = f"ss-{uuid4().hex[:12]}"
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO saved_searches
+                    (id, tenant_id, owner_username, name, dsl_json, shared, pin_as_widget, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sid,
+                    tenant_id,
+                    owner_username,
+                    name,
+                    json.dumps(dsl_dict),
+                    1 if shared else 0,
+                    1 if pin_as_widget else 0,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM saved_searches WHERE id = ?", (sid,)).fetchone()
+        assert row is not None
+        return self._row_to_saved_search(row)
+
+    def delete_saved_search(self, search_id: str, *, tenant_id: str | None = None) -> bool:
+        sql = "DELETE FROM saved_searches WHERE id = ?"
+        params: list[Any] = [search_id]
+        if tenant_id is not None:
+            sql += " AND tenant_id = ?"
+            params.append(tenant_id)
+        with self._lock:
+            cur = self._conn.execute(sql, tuple(params))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _row_to_layout(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "owner_username": str(row["owner_username"]),
+            "name": str(row["name"]),
+            "layout": json.loads(row["layout_json"]),
+            "shared": bool(row["shared"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def list_dashboard_layouts(self, *, tenant_id: str | None, username: str) -> list[dict[str, Any]]:
+        clauses = ["(owner_username = ? OR shared = 1)"]
+        params: list[Any] = [username]
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM dashboard_layouts WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_layout(r) for r in rows]
+
+    def get_dashboard_layout(self, layout_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
+        sql = "SELECT * FROM dashboard_layouts WHERE id = ?"
+        params: list[Any] = [layout_id]
+        if tenant_id is not None:
+            sql += " AND tenant_id = ?"
+            params.append(tenant_id)
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
+        return self._row_to_layout(row) if row is not None else None
+
+    def upsert_dashboard_layout(
+        self,
+        *,
+        tenant_id: str,
+        owner_username: str,
+        name: str,
+        layout_data: Any,
+        shared: bool = False,
+        layout_id: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            existing_id = layout_id
+            if not existing_id:
+                row = self._conn.execute(
+                    "SELECT id FROM dashboard_layouts WHERE tenant_id = ? AND owner_username = ? AND name = ?",
+                    (tenant_id, owner_username, name),
+                ).fetchone()
+                if row is not None:
+                    existing_id = str(row["id"])
+            lid = existing_id or f"lay-{uuid4().hex[:12]}"
+            self._conn.execute(
+                """
+                INSERT INTO dashboard_layouts
+                    (id, tenant_id, owner_username, name, layout_json, shared, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    layout_json = excluded.layout_json,
+                    shared = excluded.shared,
+                    updated_at = excluded.updated_at
+                """,
+                (lid, tenant_id, owner_username, name, json.dumps(layout_data), 1 if shared else 0, ts_iso),
+            )
+            self._conn.commit()
+            saved = self._conn.execute("SELECT * FROM dashboard_layouts WHERE id = ?", (lid,)).fetchone()
+        assert saved is not None
+        return self._row_to_layout(saved)

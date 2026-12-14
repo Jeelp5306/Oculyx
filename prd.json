@@ -155,7 +155,7 @@
         "Tests verify >= 20 NL phrases translate accurately and invalid/injection DSL payloads are rejected"
       ],
       "priority": 13,
-      "passes": false,
+      "passes": true,
       "notes": ""
     },
     {

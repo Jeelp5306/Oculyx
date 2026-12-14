@@ -13,7 +13,7 @@ from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import httpx
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from siem.auth import (
     MSSP_ROLES,
@@ -61,8 +61,41 @@ from siem.intel import (
     parse_stix_bundle,
     redact_connector,
 )
+from siem.nl_search import (
+    NLTranslationError,
+    QueryDSL,
+    execute_dsl_search,
+    render_dsl_text,
+    translate_nl_search,
+)
 from siem.schema import DeviceOS, NormalizedEvent, Severity, _normalize_utc
 from siem.storage import Storage, compute_device_status
+
+
+class NLSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(max_length=1000)
+
+
+class DSLSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dsl: QueryDSL
+
+
+class SavedSearchCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=128)
+    dsl: QueryDSL
+    shared: bool = False
+    pin_as_widget: bool = False
+
+
+class LayoutUpsertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str | None = Field(default=None, max_length=64)
+    name: str = Field(default="default", min_length=1, max_length=128)
+    layout: dict[str, Any] | list[dict[str, Any]]
+    shared: bool = False
 
 
 class AlertUpdateRequest(BaseModel):
@@ -1365,6 +1398,176 @@ def create_dashboard_router(
                 f"Incident '{incident_id}' was not found.",
             )
         return result
+
+    # --- Safe Query DSL, NL Search, Saved Searches, and Custom Layouts (F1.4, F6.2) ---
+
+    @router.post("/search/nl", tags=["search"])
+    def nl_search_endpoint(
+        body: NLSearchRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        now = get_now()
+        try:
+            dsl, source = translate_nl_search(
+                storage,
+                body.text,
+                tenant_id=scope_tid,
+                username=session["username"],
+                now=now,
+                llm_client=llm_client,
+            )
+        except NLTranslationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, exc.reason, str(exc)
+            ) from exc
+        results, total = execute_dsl_search(storage, scope_tid, dsl, now=now)
+        return {
+            "dsl": dsl.model_dump(mode="json"),
+            "dsl_text": render_dsl_text(dsl),
+            "results": [ev.model_dump(mode="json") for ev in results],
+            "total": total,
+            "source": source,
+        }
+
+    @router.post("/search", tags=["search"])
+    def dsl_search_endpoint(
+        body: DSLSearchRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        results, total = execute_dsl_search(storage, scope_tid, body.dsl, now=get_now())
+        return {
+            "dsl": body.dsl.model_dump(mode="json"),
+            "dsl_text": render_dsl_text(body.dsl),
+            "results": [ev.model_dump(mode="json") for ev in results],
+            "total": total,
+        }
+
+    @router.get("/saved-searches", tags=["search"])
+    def list_saved_searches_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        items = storage.list_saved_searches(tenant_id=scope_tid, username=session["username"])
+        enriched = [
+            {**item, "dsl_text": render_dsl_text(QueryDSL.model_validate(item["dsl"]))}
+            for item in items
+        ]
+        return {"items": enriched}
+
+    @router.post("/saved-searches", status_code=status.HTTP_201_CREATED, tags=["search"])
+    def create_saved_search_endpoint(
+        body: SavedSearchCreateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        saved = storage.create_saved_search(
+            tenant_id=target_tid,
+            owner_username=session["username"],
+            name=body.name,
+            dsl_dict=body.dsl.model_dump(mode="json"),
+            shared=body.shared,
+            pin_as_widget=body.pin_as_widget,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="saved_search.create",
+            target=saved["id"],
+            details={"name": body.name, "shared": body.shared, "pin_as_widget": body.pin_as_widget},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return {**saved, "dsl_text": render_dsl_text(body.dsl)}
+
+    @router.delete("/saved-searches/{search_id}", tags=["search"])
+    def delete_saved_search_endpoint(
+        search_id: str,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        existing = storage.get_saved_search(search_id, tenant_id=scope_tid)
+        if existing is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "saved_search_not_found",
+                f"Saved search '{search_id}' was not found.",
+            )
+        is_admin = session["role"] in {str(r) for r in _MUTATE_ADMIN_ROLES}
+        if existing["owner_username"] != session["username"] and not is_admin:
+            raise DashboardAPIError(
+                status.HTTP_403_FORBIDDEN,
+                "forbidden",
+                "Only the owner or an administrator may delete this saved search.",
+            )
+        now = get_now()
+        storage.delete_saved_search(search_id, tenant_id=scope_tid)
+        storage.append_audit_log(
+            actor=session["username"],
+            action="saved_search.delete",
+            target=search_id,
+            details={"name": existing["name"]},
+            tenant_id=existing["tenant_id"],
+            now=now,
+        )
+        return {"deleted": True, "id": search_id}
+
+    @router.get("/layouts", tags=["layouts"])
+    def list_layouts_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        items = storage.list_dashboard_layouts(tenant_id=scope_tid, username=session["username"])
+        return {"items": items}
+
+    @router.put("/layouts", tags=["layouts"])
+    def upsert_layout_endpoint(
+        body: LayoutUpsertRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        is_admin = session["role"] in {str(r) for r in _MUTATE_ADMIN_ROLES}
+        if body.id:
+            existing = storage.get_dashboard_layout(body.id, tenant_id=target_tid)
+            if existing is not None and existing["owner_username"] != session["username"] and not is_admin:
+                raise DashboardAPIError(
+                    status.HTTP_403_FORBIDDEN,
+                    "forbidden",
+                    "Only the owner or an administrator may modify this layout.",
+                )
+        now = get_now()
+        saved = storage.upsert_dashboard_layout(
+            tenant_id=target_tid,
+            owner_username=session["username"],
+            name=body.name,
+            layout_data=body.layout,
+            shared=body.shared,
+            layout_id=body.id,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="layout.upsert",
+            target=saved["id"],
+            details={"name": body.name, "shared": body.shared},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return saved
 
     return router
 
