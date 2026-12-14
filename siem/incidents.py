@@ -640,8 +640,10 @@ def investigate_entity(
     tenant_id: str | None = None,
     geo_resolver: GeoResolver | None = None,
     limit: int = 500,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Return full entity profile: summary, timeline, alerts, incidents, geo, intel, assets, peers."""
+    check_now = _normalize_utc(now) if now else datetime.now(timezone.utc)
     etype = entity_type.strip().lower()
     if etype not in SUPPORTED_ENTITY_TYPES:
         raise ValueError(f"Unsupported entity type '{entity_type}'.")
@@ -668,7 +670,7 @@ def investigate_entity(
         ioc
         for ioc in iocs
         if not ioc.get("expires_at")
-        or _normalize_utc(ioc["expires_at"]) > datetime.now(timezone.utc)
+        or _normalize_utc(ioc["expires_at"]) > check_now
     ]
     max_conf = max((int(i["confidence"]) for i in active_iocs), default=0)
     intel_verdict = {

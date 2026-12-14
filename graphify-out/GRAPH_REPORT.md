@@ -1,17 +1,17 @@
 # Graph Report - siem dashboard  (2026-12-14)
 
 ## Corpus Check
-- 101 files · ~147,683 words
+- 101 files · ~147,697 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 4 file(s) not represented in the graph (top: (none) 2, .rules 1, .lock 1)
 
 ## Summary
-- 2022 nodes · 6495 edges · 81 communities (71 shown, 10 thin omitted)
-- Extraction: 90% EXTRACTED · 10% INFERRED · 0% AMBIGUOUS · INFERRED: 672 edges (avg confidence: 0.9)
+- 2022 nodes · 6494 edges · 81 communities (71 shown, 10 thin omitted)
+- Extraction: 90% EXTRACTED · 10% INFERRED · 0% AMBIGUOUS · INFERRED: 660 edges (avg confidence: 0.9)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `7b26e4cf`
+- Built from commit: `e8514075`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -98,27 +98,27 @@
 
 ## God Nodes (most connected - your core abstractions)
 1. `Storage` - 319 edges
-2. `create_dashboard_router()` - 178 edges
+2. `create_dashboard_router()` - 177 edges
 3. `_format_utc_iso()` - 102 edges
 4. `resolve_tenant_scope()` - 98 edges
 5. `NormalizedEvent` - 81 edges
 6. `_normalize_utc()` - 77 edges
 7. `DeviceOS` - 74 edges
-8. `DashboardAPIError` - 74 edges
+8. `DashboardAPIError` - 73 edges
 9. `Severity` - 70 edges
 10. `Alert` - 60 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Conventions` --references--> `create_agent_app()`  [INFERRED]
-  AGENTS.md → siem/agent_api.py
-- `Conventions` --references--> `require_csrf()`  [INFERRED]
-  AGENTS.md → siem/auth.py
-- `Conventions` --references--> `require_roles()`  [INFERRED]
-  AGENTS.md → siem/auth.py
-- `Conventions` --references--> `require_session()`  [INFERRED]
-  AGENTS.md → siem/auth.py
-- `Conventions` --references--> `resolve_tenant_scope()`  [INFERRED]
-  AGENTS.md → siem/auth.py
+- `Conventions` --references--> `group_alerts_into_incidents()`  [INFERRED]
+  AGENTS.md → siem/incidents.py
+- `Conventions` --references--> `InternalCA`  [INFERRED]
+  AGENTS.md → siem/ca.py
+- `Conventions` --references--> `Storage`  [INFERRED]
+  AGENTS.md → siem/storage.py
+- `Conventions` --references--> `GeoResolver`  [INFERRED]
+  AGENTS.md → siem/intel.py
+- `Conventions` --references--> `IntelMatcher`  [INFERRED]
+  AGENTS.md → siem/intel.py
 
 ## Import Cycles
 - None detected.
@@ -418,16 +418,16 @@ Nodes (4): get_stats(), replay_historical_rule(), search_events(), _parse_utc_pa
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Storage` connect `Storage` to `test_opensearch_adapter_and_pipeline_worker`, `Rule`, `compute_event_id`, `create_agent_router`, `DeviceOS`, `typing`, `create_dashboard_router`, `notifier.py`, `nl_search.py`, `test_tenants_assets_intel.py`, `dashboard_api.py`, `Alert`, `_format_utc_iso`, `_make_event`, `storage.py`, `create_dashboard_app`, `auth.py`, `_normalize_utc`, `_setup_dual_stack`, `_normalize_utc`, `test_nl_search_and_layouts.py`, `sigma.py`, `datetime`, `test_compliance_and_health.py`, `ca.py`, `playbooks.py`, `test_playbooks_cases_notifications.py`, `create_auth_router`, `handle_telegram_ack_callback`, `.create_enrolment_token`, `intel.py`?**
-  _High betweenness centrality (0.128) - this node is a cross-community bridge._
-- **Are the 85 inferred relationships involving `Storage` (e.g. with `Conventions` and `PipelineWorker`) actually correct?**
-  _`Storage` has 85 INFERRED edges - model-reasoned connections that need verification._
+  _High betweenness centrality (0.173) - this node is a cross-community bridge._
+- **Are the 75 inferred relationships involving `Storage` (e.g. with `Conventions` and `PipelineWorker`) actually correct?**
+  _`Storage` has 75 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `hybrid-siem` to the rest of the system?**
   _1 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `App.tsx` be split into smaller, more focused modules?**
   _Cohesion score 0.07402031930333818 - nodes in this community are weakly interconnected._
-- **Why does `create_dashboard_router()` connect `create_dashboard_router` to `test_opensearch_adapter_and_pipeline_worker`, `Rule`, `compute_event_id`, `Storage`, `notifier.py`, `nl_search.py`, `test_tenants_assets_intel.py`, `dashboard_api.py`, `redact_connector`, `Alert`, `_make_event`, `auth.py`, `_normalize_utc`, `_normalize_utc`, `test_nl_search_and_layouts.py`, `sigma.py`, `playbooks.py`, `create_auth_router`, `handle_telegram_ack_callback`, `execute_dsl_search`, `_serve_case_report`, `.create_enrolment_token`, `intel.py`, `replay_historical_rule`?**
-  _High betweenness centrality (0.040) - this node is a cross-community bridge._
-- **Are the 4 inferred relationships involving `create_dashboard_router()` (e.g. with `UserRole` and `ComplianceValidationError`) actually correct?**
-  _`create_dashboard_router()` has 4 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `create_dashboard_router()` connect `create_dashboard_router` to `test_opensearch_adapter_and_pipeline_worker`, `Rule`, `compute_event_id`, `Storage`, `notifier.py`, `nl_search.py`, `dashboard_api.py`, `redact_connector`, `Alert`, `_make_event`, `auth.py`, `_normalize_utc`, `_normalize_utc`, `test_nl_search_and_layouts.py`, `sigma.py`, `playbooks.py`, `create_auth_router`, `handle_telegram_ack_callback`, `execute_dsl_search`, `_serve_case_report`, `.create_enrolment_token`, `intel.py`, `replay_historical_rule`?**
+  _High betweenness centrality (0.063) - this node is a cross-community bridge._
+- **Are the 2 inferred relationships involving `create_dashboard_router()` (e.g. with `_bind_runtime()` and `IncidentOperationError`) actually correct?**
+  _`create_dashboard_router()` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **Should `test_opensearch_adapter_and_pipeline_worker` be split into smaller, more focused modules?**
   _Cohesion score 0.07058823529411765 - nodes in this community are weakly interconnected._

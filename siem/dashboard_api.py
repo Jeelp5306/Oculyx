@@ -1978,6 +1978,7 @@ def create_dashboard_router(
             value,
             tenant_id=scope_tid,
             limit=limit,
+            now=get_now(),
         )
 
     # --- Explain Alert / Incident (F1.3) ---
