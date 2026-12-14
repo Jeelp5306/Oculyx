@@ -9,7 +9,7 @@ import sqlite3
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request, status
+from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import httpx
@@ -31,6 +31,33 @@ from siem.baselines import (
     evaluate_baselines,
     list_enriched_baselines,
     mark_baseline_expected,
+)
+from siem.cases import (
+    CaseValidationError,
+    check_sla_breaches,
+    create_case_record,
+    enrich_case_sla,
+    generate_case_report,
+    update_case_record,
+)
+from siem.notifier import (
+    NotificationAuthError,
+    NotificationValidationError,
+    dispatch_notification,
+    handle_telegram_ack_callback,
+    redact_channel,
+    upsert_channel,
+    upsert_rule as upsert_notification_rule,
+)
+from siem.playbooks import (
+    PlaybookAdapterRegistry,
+    PlaybookConflictError,
+    PlaybookSafetyError,
+    PlaybookValidationError,
+    approve_playbook_run,
+    create_or_update_playbook,
+    rollback_playbook_run,
+    run_playbook,
 )
 from siem.detection import (
     HEARTBEAT_THRESHOLDS,
@@ -276,6 +303,107 @@ class ConnectorUpdateRequest(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
 
 
+class PlaybookCreateRequest(BaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=128)
+    trigger: dict[str, Any] = Field(default_factory=dict)
+    steps: list[dict[str, Any]] = Field(min_length=1)
+    enabled: bool = True
+    auto_approve: bool = False
+
+
+class PlaybookRunRequest(BaseModel):
+    target: str | None = None
+    target_type: str | None = None
+    alert_id: str | None = None
+    incident_id: str | None = None
+    dry_run: bool = False
+    require_approval: bool | None = None
+
+
+class PlaybookApproveRequest(BaseModel):
+    confirm: bool = True
+    comment: str | None = None
+
+
+class PlaybookRollbackRequest(BaseModel):
+    reason: str | None = None
+
+
+class PlaybookAllowlistRequest(BaseModel):
+    entity_type: str = Field(min_length=1, max_length=32)
+    value: str = Field(min_length=1, max_length=256)
+    reason: str = ""
+
+
+class CaseCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=256)
+    description: str = ""
+    severity: Severity = Severity.MEDIUM
+    assignee: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    incident_id: str | None = None
+    alert_ids: list[str] = Field(default_factory=list)
+
+
+class CaseUpdateRequest(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    severity: Severity | None = None
+    status: str | None = None
+    assignee: str | None = None
+    tags: list[str] | None = None
+    resolution_type: str | None = None
+    resolution_notes: str | None = None
+    apply_exclusion: bool = False
+
+
+class CaseNoteRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=8192)
+    note_type: str = "note"
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CaseReportRequest(BaseModel):
+    template: str = "technical"
+    format: str = "json"
+
+
+class NotificationChannelRequest(BaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=128)
+    channel_type: str = Field(min_length=1, max_length=32)
+    enabled: bool = True
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class NotificationRuleRequest(BaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=128)
+    channel_id: str = Field(min_length=1, max_length=64)
+    enabled: bool = True
+    severities: list[str] = Field(default_factory=list)
+    rule_ids: list[str] = Field(default_factory=list)
+    asset_tags: list[str] = Field(default_factory=list)
+    throttle_max_count: int = Field(default=5, ge=1, le=1000)
+    throttle_window_seconds: int = Field(default=300, ge=1, le=86400)
+
+
+class NotificationSendRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=256)
+    severity: str = "medium"
+    story: str = ""
+    target_type: str = "incident"
+    target_id: str = ""
+    rule_id: str | None = None
+    asset_tags: list[str] = Field(default_factory=list)
+    dedup_key: str | None = None
+    channel_id: str | None = None
+    throttle_max_count: int | None = Field(default=None, ge=1, le=1000)
+    throttle_window_seconds: int | None = Field(default=None, ge=1, le=86400)
+    link: str | None = None
+
+
 _MUTATE_ADMIN_ROLES = (UserRole.ADMIN, UserRole.MSSP_ADMIN, UserRole.TENANT_ADMIN)
 _MUTATE_ANALYST_ROLES = (
     UserRole.ADMIN,
@@ -353,9 +481,12 @@ def create_dashboard_router(
     rate_limit_max_requests: int = 100,
     rate_limit_window_seconds: int = 60,
     llm_client: httpx.Client | None = None,
+    playbook_registry: PlaybookAdapterRegistry | None = None,
+    notification_transport: Callable[[dict[str, Any], dict[str, Any], dict[str, str]], Any] | None = None,
 ) -> APIRouter:
     """Build the /v1 dashboard API router."""
     get_now = clock or (lambda: datetime.now(timezone.utc))
+    pb_registry = playbook_registry or PlaybookAdapterRegistry()
 
     def _bind_runtime(request: Request) -> None:
         request.state.storage = storage
@@ -1991,6 +2122,716 @@ def create_dashboard_router(
         )
         return saved
 
+    # --- Playbook Automation (F3.1) ---
+
+    @router.get("/playbooks", tags=["playbooks"])
+    def list_playbooks_endpoint(
+        enabled: bool | None = None,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return {"items": storage.list_playbooks(tenant_id=scope_tid, enabled=enabled)}
+
+    @router.post("/playbooks", status_code=status.HTTP_201_CREATED, tags=["playbooks"])
+    def create_playbook_endpoint(
+        body: PlaybookCreateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        try:
+            return create_or_update_playbook(
+                storage,
+                tenant_id=target_tid,
+                name=body.name,
+                trigger=body.trigger,
+                steps=body.steps,
+                enabled=body.enabled,
+                auto_approve=body.auto_approve,
+                actor=session["username"],
+                playbook_id=body.id,
+                now=get_now(),
+            )
+        except PlaybookValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_playbook", str(exc)
+            ) from exc
+
+    @router.get("/playbooks/allowlist", tags=["playbooks"])
+    def list_playbook_allowlist_endpoint(
+        entity_type: str | None = None,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return {"items": storage.list_playbook_allowlist(tenant_id=scope_tid, entity_type=entity_type)}
+
+    @router.post("/playbooks/allowlist", status_code=status.HTTP_201_CREATED, tags=["playbooks"])
+    def add_playbook_allowlist_endpoint(
+        body: PlaybookAllowlistRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        etype = body.entity_type.strip().lower()
+        if etype not in {"ip", "cidr", "host", "device", "user", "account"}:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_allowlist_type",
+                f"Unsupported allowlist entity_type '{body.entity_type}'.",
+            )
+        now = get_now()
+        entry = storage.add_playbook_allowlist(
+            tenant_id=target_tid,
+            entity_type=etype,
+            value=body.value.strip(),
+            reason=body.reason.strip(),
+            created_by=session["username"],
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="playbook.allowlist_add",
+            target=entry["value"],
+            details={"entity_type": etype, "reason": entry["reason"]},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return entry
+
+    @router.post("/playbooks/{playbook_id}/run", tags=["playbooks"])
+    def run_playbook_endpoint(
+        playbook_id: str,
+        body: PlaybookRunRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            run = run_playbook(
+                storage,
+                playbook_id,
+                tenant_id=scope_tid,
+                target=body.target,
+                target_type=body.target_type,
+                alert_id=body.alert_id,
+                incident_id=body.incident_id,
+                dry_run=body.dry_run,
+                require_approval=body.require_approval,
+                actor=session["username"],
+                registry=pb_registry,
+                now=get_now(),
+            )
+        except PlaybookSafetyError as exc:
+            raise DashboardAPIError(
+                status.HTTP_403_FORBIDDEN, "allowlist_protected", str(exc)
+            ) from exc
+        except PlaybookValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_playbook_run", str(exc)
+            ) from exc
+        if run is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "playbook_not_found",
+                f"Playbook '{playbook_id}' was not found.",
+            )
+        return run
+
+    @router.get("/playbook-runs", tags=["playbooks"])
+    def list_playbook_runs_endpoint(
+        playbook_id: str | None = None,
+        incident_id: str | None = None,
+        alert_id: str | None = None,
+        run_status: str | None = Query(default=None, alias="status"),
+        limit: int = Query(default=100, ge=1, le=500),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        items = storage.list_playbook_runs(
+            tenant_id=scope_tid,
+            playbook_id=playbook_id,
+            incident_id=incident_id,
+            alert_id=alert_id,
+            status=run_status,
+            limit=limit,
+        )
+        return {"items": items}
+
+    @router.post("/playbook-runs/{run_id}/approve", tags=["playbooks"])
+    def approve_playbook_run_endpoint(
+        run_id: str,
+        body: PlaybookApproveRequest | None = Body(default=None),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        req = body or PlaybookApproveRequest()
+        try:
+            updated = approve_playbook_run(
+                storage,
+                run_id,
+                tenant_id=scope_tid,
+                approver=session["username"],
+                confirm=req.confirm,
+                comment=req.comment,
+                registry=pb_registry,
+                now=get_now(),
+            )
+        except PlaybookSafetyError as exc:
+            raise DashboardAPIError(
+                status.HTTP_403_FORBIDDEN, "allowlist_protected", str(exc)
+            ) from exc
+        except PlaybookConflictError as exc:
+            raise DashboardAPIError(
+                status.HTTP_409_CONFLICT, "playbook_run_conflict", str(exc)
+            ) from exc
+        except PlaybookValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_playbook_approval", str(exc)
+            ) from exc
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "playbook_run_not_found",
+                f"Playbook run '{run_id}' was not found.",
+            )
+        return updated
+
+    @router.post("/playbook-runs/{run_id}/rollback", tags=["playbooks"])
+    def rollback_playbook_run_endpoint(
+        run_id: str,
+        body: PlaybookRollbackRequest | None = Body(default=None),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        req = body or PlaybookRollbackRequest()
+        try:
+            updated = rollback_playbook_run(
+                storage,
+                run_id,
+                tenant_id=scope_tid,
+                actor=session["username"],
+                reason=req.reason,
+                registry=pb_registry,
+                now=get_now(),
+            )
+        except PlaybookConflictError as exc:
+            raise DashboardAPIError(
+                status.HTTP_409_CONFLICT, "playbook_run_conflict", str(exc)
+            ) from exc
+        except PlaybookValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_playbook_rollback", str(exc)
+            ) from exc
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "playbook_run_not_found",
+                f"Playbook run '{run_id}' was not found.",
+            )
+        return updated
+
+    # --- Case Management & Reports (F3.2 / F3.3) ---
+
+    @router.get("/cases", tags=["cases"])
+    def list_cases_endpoint(
+        case_status: str | None = Query(default=None, alias="status"),
+        severity: Severity | None = None,
+        assignee: str | None = None,
+        limit: int = Query(default=200, ge=1, le=500),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        now = get_now()
+        items = [
+            enrich_case_sla(c, now=now)
+            for c in storage.list_cases(
+                tenant_id=scope_tid,
+                status=case_status,
+                severity=str(severity) if severity is not None else None,
+                assignee=assignee,
+                limit=limit,
+            )
+        ]
+        return {"items": items}
+
+    @router.post("/cases", status_code=status.HTTP_201_CREATED, tags=["cases"])
+    def create_case_endpoint(
+        body: CaseCreateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        try:
+            return create_case_record(
+                storage,
+                tenant_id=target_tid,
+                title=body.title,
+                description=body.description,
+                severity=str(body.severity),
+                assignee=body.assignee,
+                tags=body.tags,
+                incident_id=body.incident_id,
+                alert_ids=body.alert_ids,
+                created_by=session["username"],
+                now=get_now(),
+            )
+        except CaseValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_case", str(exc)
+            ) from exc
+
+    @router.post("/cases/check-sla", tags=["cases"])
+    def check_case_sla_endpoint(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        now = get_now()
+
+        def _notify_breach(breached_case: dict[str, Any]) -> None:
+            dispatch_notification(
+                storage,
+                tenant_id=breached_case["tenant_id"],
+                title=f"SLA Breached: {breached_case['title']}",
+                severity=breached_case["severity"],
+                story=f"Case {breached_case['id']} missed SLA due at {breached_case['sla_due_at']}.",
+                target_type="case",
+                target_id=breached_case["id"],
+                dedup_key=f"sla_breach:{breached_case['id']}",
+                transport=notification_transport,
+                now=now,
+            )
+
+        return check_sla_breaches(
+            storage, tenant_id=scope_tid, now=now, notifier_fn=_notify_breach
+        )
+
+    @router.get("/cases/{case_id}", tags=["cases"])
+    def get_case_endpoint(
+        case_id: str,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        case = storage.get_case(case_id, tenant_id=scope_tid)
+        if case is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "case_not_found",
+                f"Case '{case_id}' was not found.",
+            )
+        notes = storage.list_case_notes(case_id, tenant_id=case["tenant_id"])
+        return {**enrich_case_sla(case, now=get_now()), "notes": notes}
+
+    @router.patch("/cases/{case_id}", tags=["cases"])
+    def update_case_endpoint(
+        case_id: str,
+        body: CaseUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            updated = update_case_record(
+                storage,
+                case_id,
+                tenant_id=scope_tid,
+                status=body.status,
+                severity=str(body.severity) if body.severity is not None else None,
+                assignee=body.assignee,
+                title=body.title,
+                description=body.description,
+                tags=body.tags,
+                resolution_type=body.resolution_type,
+                resolution_notes=body.resolution_notes,
+                apply_exclusion=body.apply_exclusion,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except CaseValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_case_update", str(exc)
+            ) from exc
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "case_not_found",
+                f"Case '{case_id}' was not found.",
+            )
+        return updated
+
+    @router.post("/cases/{case_id}/notes", status_code=status.HTTP_201_CREATED, tags=["cases"])
+    def add_case_note_endpoint(
+        case_id: str,
+        body: CaseNoteRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        existing = storage.get_case(case_id, tenant_id=scope_tid)
+        if existing is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "case_not_found",
+                f"Case '{case_id}' was not found.",
+            )
+        now = get_now()
+        note = storage.add_case_note(
+            tenant_id=existing["tenant_id"],
+            case_id=case_id,
+            author=session["username"],
+            body=body.body,
+            note_type=body.note_type,
+            attachments=body.attachments,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="case.add_note",
+            target=case_id,
+            details={"note_id": note["id"], "note_type": note["note_type"]},
+            tenant_id=existing["tenant_id"],
+            now=now,
+        )
+        return note
+
+    def _serve_case_report(
+        case_id: str,
+        *,
+        template: str,
+        report_format: str,
+        tenant_id: str | None,
+        session: dict[str, Any],
+    ) -> Any:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        try:
+            rendered = generate_case_report(
+                storage,
+                case_id,
+                tenant_id=scope_tid,
+                template=template,
+                report_format=report_format,
+                now=get_now(),
+            )
+        except CaseValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_report_request", str(exc)
+            ) from exc
+        if rendered is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "case_not_found",
+                f"Case '{case_id}' was not found.",
+            )
+        content, media_type, filename = rendered
+        if isinstance(content, dict):
+            return content
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @router.get("/cases/{case_id}/report", tags=["cases"])
+    def get_case_report_endpoint(
+        case_id: str,
+        template: str = Query(default="technical"),
+        format: str = Query(default="json"),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> Any:
+        return _serve_case_report(
+            case_id,
+            template=template,
+            report_format=format,
+            tenant_id=tenant_id,
+            session=session,
+        )
+
+    @router.post("/cases/{case_id}/report", tags=["cases"])
+    def post_case_report_endpoint(
+        case_id: str,
+        body: CaseReportRequest | None = Body(default=None),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> Any:
+        req = body or CaseReportRequest()
+        return _serve_case_report(
+            case_id,
+            template=req.template,
+            report_format=req.format,
+            tenant_id=tenant_id,
+            session=session,
+        )
+
+    # --- Notifications & Throttling (F6.4) ---
+
+    @router.get("/notifications/channels", tags=["notifications"])
+    def list_notification_channels_endpoint(
+        enabled: bool | None = None,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        items = [
+            redact_channel(ch)
+            for ch in storage.list_notification_channels(tenant_id=scope_tid, enabled=enabled)
+        ]
+        return {"items": items}
+
+    @router.post("/notifications/channels", status_code=status.HTTP_201_CREATED, tags=["notifications"])
+    def create_notification_channel_endpoint(
+        body: NotificationChannelRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        try:
+            return upsert_channel(
+                storage,
+                tenant_id=target_tid,
+                name=body.name,
+                channel_type=body.channel_type,
+                enabled=body.enabled,
+                config=body.config,
+                channel_id=body.id,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except NotificationValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_notification_channel", str(exc)
+            ) from exc
+
+    @router.put("/notifications/channels/{channel_id}", tags=["notifications"])
+    def update_notification_channel_endpoint(
+        channel_id: str,
+        body: NotificationChannelRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        existing = storage.get_notification_channel(channel_id, tenant_id=scope_tid)
+        if existing is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "notification_channel_not_found",
+                f"Notification channel '{channel_id}' was not found.",
+            )
+        try:
+            return upsert_channel(
+                storage,
+                tenant_id=existing["tenant_id"],
+                name=body.name,
+                channel_type=body.channel_type,
+                enabled=body.enabled,
+                config=body.config,
+                channel_id=channel_id,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except NotificationValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_notification_channel", str(exc)
+            ) from exc
+
+    @router.delete("/notifications/channels/{channel_id}", tags=["notifications"])
+    def delete_notification_channel_endpoint(
+        channel_id: str,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        existing = storage.get_notification_channel(channel_id, tenant_id=scope_tid)
+        if existing is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "notification_channel_not_found",
+                f"Notification channel '{channel_id}' was not found.",
+            )
+        storage.delete_notification_channel(channel_id, tenant_id=existing["tenant_id"])
+        storage.append_audit_log(
+            actor=session["username"],
+            action="notification.channel_delete",
+            target=channel_id,
+            tenant_id=existing["tenant_id"],
+            now=get_now(),
+        )
+        return {"deleted": True, "id": channel_id}
+
+    @router.get("/notifications/rules", tags=["notifications"])
+    def list_notification_rules_endpoint(
+        enabled: bool | None = None,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return {"items": storage.list_notification_rules(tenant_id=scope_tid, enabled=enabled)}
+
+    @router.post("/notifications/rules", status_code=status.HTTP_201_CREATED, tags=["notifications"])
+    def create_notification_rule_endpoint(
+        body: NotificationRuleRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        try:
+            return upsert_notification_rule(
+                storage,
+                tenant_id=target_tid,
+                name=body.name,
+                channel_id=body.channel_id,
+                enabled=body.enabled,
+                severities=body.severities,
+                rule_ids=body.rule_ids,
+                asset_tags=body.asset_tags,
+                throttle_max_count=body.throttle_max_count,
+                throttle_window_seconds=body.throttle_window_seconds,
+                rule_id=body.id,
+                actor=session["username"],
+                now=get_now(),
+            )
+        except NotificationValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_notification_rule", str(exc)
+            ) from exc
+
+    @router.delete("/notifications/rules/{rule_id}", tags=["notifications"])
+    def delete_notification_rule_endpoint(
+        rule_id: str,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        existing = storage.get_notification_rule(rule_id, tenant_id=scope_tid)
+        if existing is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "notification_rule_not_found",
+                f"Notification rule '{rule_id}' was not found.",
+            )
+        storage.delete_notification_rule(rule_id, tenant_id=existing["tenant_id"])
+        storage.append_audit_log(
+            actor=session["username"],
+            action="notification.rule_delete",
+            target=rule_id,
+            tenant_id=existing["tenant_id"],
+            now=get_now(),
+        )
+        return {"deleted": True, "id": rule_id}
+
+    @router.get("/notifications/deliveries", tags=["notifications"])
+    def list_notification_deliveries_endpoint(
+        channel_id: str | None = None,
+        delivery_status: str | None = Query(default=None, alias="status"),
+        limit: int = Query(default=200, ge=1, le=500),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        items = storage.list_notification_deliveries(
+            tenant_id=scope_tid,
+            channel_id=channel_id,
+            status=delivery_status,
+            limit=limit,
+        )
+        return {"items": items}
+
+    @router.post("/notifications/send", tags=["notifications"])
+    def send_notification_endpoint(
+        body: NotificationSendRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        deliveries = dispatch_notification(
+            storage,
+            tenant_id=target_tid,
+            title=body.title,
+            severity=body.severity,
+            story=body.story,
+            target_type=body.target_type,
+            target_id=body.target_id,
+            rule_id=body.rule_id,
+            asset_tags=body.asset_tags,
+            dedup_key=body.dedup_key,
+            channel_id=body.channel_id,
+            throttle_max_count=body.throttle_max_count,
+            throttle_window_seconds=body.throttle_window_seconds,
+            link=body.link,
+            transport=notification_transport,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="notification.send",
+            target=body.target_id or body.title,
+            details={"count": len(deliveries), "severity": body.severity},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return {"deliveries": deliveries}
+
+    @router.post("/notifications/telegram/callback", tags=["notifications"])
+    def telegram_callback_endpoint(
+        request: Request,
+        body: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        callback_query = body.get("callback_query")
+        if isinstance(callback_query, dict):
+            callback_data = str(callback_query.get("data") or "")
+            from_info = callback_query.get("from") or {}
+            actor = str(
+                from_info.get("username")
+                or from_info.get("id")
+                or body.get("actor")
+                or "telegram_user"
+            )
+        else:
+            callback_data = str(body.get("callback_data") or body.get("data") or "")
+            actor = str(body.get("actor") or "telegram_user")
+
+        header_secret = request.headers.get("x-telegram-bot-api-secret-token")
+        try:
+            return handle_telegram_ack_callback(
+                storage,
+                callback_data=callback_data,
+                actor=actor,
+                header_secret=header_secret,
+                now=get_now(),
+            )
+        except NotificationAuthError as exc:
+            raise DashboardAPIError(
+                status.HTTP_403_FORBIDDEN, "invalid_telegram_callback", str(exc)
+            ) from exc
+        except NotificationValidationError as exc:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND, "notification_target_not_found", str(exc)
+            ) from exc
+
     return router
 
 
@@ -2001,6 +2842,8 @@ def create_dashboard_app(
     rate_limit_max_requests: int = 100,
     rate_limit_window_seconds: int = 60,
     llm_client: httpx.Client | None = None,
+    playbook_registry: PlaybookAdapterRegistry | None = None,
+    notification_transport: Callable[[dict[str, Any], dict[str, Any], dict[str, str]], Any] | None = None,
 ) -> FastAPI:
     """Create the FastAPI application for the dashboard surface."""
     store = storage or Storage()
@@ -2033,6 +2876,8 @@ def create_dashboard_app(
             rate_limit_max_requests=rate_limit_max_requests,
             rate_limit_window_seconds=rate_limit_window_seconds,
             llm_client=llm_client,
+            playbook_registry=playbook_registry,
+            notification_transport=notification_transport,
         )
     )
     return app

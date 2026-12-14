@@ -55,6 +55,12 @@ _SENSITIVE_DETAIL_KEYS = frozenset(
         "cookie",
         "api_key",
         "api_key_enc",
+        "bot_token",
+        "auth_token",
+        "smtp_password",
+        "webhook_secret",
+        "secrets_enc",
+        "callback_secret",
     }
 )
 
@@ -429,6 +435,144 @@ CREATE TABLE IF NOT EXISTS baselines (
 );
 
 CREATE INDEX IF NOT EXISTS idx_baselines_lookup ON baselines(tenant_id, entity_type, entity_id);
+
+CREATE TABLE IF NOT EXISTS playbooks (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,
+    trigger_json TEXT NOT NULL DEFAULT '{}',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    auto_approve INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_playbooks_tenant ON playbooks(tenant_id, enabled);
+
+CREATE TABLE IF NOT EXISTS playbook_runs (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    playbook_id TEXT NOT NULL,
+    alert_id TEXT,
+    incident_id TEXT,
+    target_type TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    dry_run INTEGER NOT NULL DEFAULT 0,
+    approver TEXT,
+    approved_at TEXT,
+    rollback_json TEXT NOT NULL DEFAULT '{}',
+    rolled_back_by TEXT,
+    rolled_back_at TEXT,
+    log_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_playbook_runs_tenant ON playbook_runs(tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS playbook_allowlist (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    entity_type TEXT NOT NULL,
+    value TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    UNIQUE(tenant_id, entity_type, value)
+);
+
+CREATE INDEX IF NOT EXISTS idx_playbook_allowlist_tenant ON playbook_allowlist(tenant_id, entity_type);
+
+CREATE TABLE IF NOT EXISTS cases (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT 'medium',
+    status TEXT NOT NULL DEFAULT 'open',
+    assignee TEXT,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    incident_id TEXT,
+    alert_ids_json TEXT NOT NULL DEFAULT '[]',
+    resolution_type TEXT,
+    resolution_notes TEXT,
+    sla_target_minutes INTEGER NOT NULL,
+    sla_due_at TEXT NOT NULL,
+    sla_breached INTEGER NOT NULL DEFAULT 0,
+    sla_breached_at TEXT,
+    resolved_at TEXT,
+    closed_at TEXT,
+    suggested_exclusion_json TEXT,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cases_tenant_status ON cases(tenant_id, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS case_notes (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    case_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    note_type TEXT NOT NULL DEFAULT 'note',
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_case_notes_case ON case_notes(case_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS notification_channels (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,
+    channel_type TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    secrets_enc TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notif_channels_tenant ON notification_channels(tenant_id, channel_type);
+
+CREATE TABLE IF NOT EXISTS notification_rules (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    name TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    severities_json TEXT NOT NULL DEFAULT '[]',
+    rule_ids_json TEXT NOT NULL DEFAULT '[]',
+    asset_tags_json TEXT NOT NULL DEFAULT '[]',
+    throttle_max_count INTEGER NOT NULL DEFAULT 5,
+    throttle_window_seconds INTEGER NOT NULL DEFAULT 300,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notif_rules_tenant ON notification_rules(tenant_id, enabled);
+
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    channel_id TEXT NOT NULL,
+    rule_id TEXT,
+    channel_type TEXT NOT NULL,
+    dedup_key TEXT NOT NULL DEFAULT '',
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    error_message TEXT,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notif_deliveries_dedup ON notification_deliveries(tenant_id, channel_id, dedup_key, created_at);
 """
 
 
@@ -3483,3 +3627,907 @@ class Storage:
                 tuple(params),
             ).fetchall()
         return [self._row_to_baseline(r) for r in rows]
+
+    # --- Playbooks & Allowlist (F3.1) ---
+
+    @staticmethod
+    def _row_to_playbook(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "name": str(row["name"]),
+            "trigger": json.loads(row["trigger_json"]),
+            "steps": json.loads(row["steps_json"]),
+            "enabled": bool(row["enabled"]),
+            "auto_approve": bool(row["auto_approve"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_playbook(
+        self,
+        *,
+        playbook_id: str | None = None,
+        tenant_id: str = "default",
+        name: str,
+        trigger: dict[str, Any],
+        steps: list[dict[str, Any]],
+        enabled: bool = True,
+        auto_approve: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        pid = playbook_id or f"pb-{uuid4().hex[:12]}"
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT created_at FROM playbooks WHERE id = ?", (pid,)
+            ).fetchone()
+            created_at = str(existing["created_at"]) if existing else ts_iso
+            self._conn.execute(
+                """
+                INSERT INTO playbooks
+                    (id, tenant_id, name, trigger_json, steps_json, enabled, auto_approve, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    trigger_json = excluded.trigger_json,
+                    steps_json = excluded.steps_json,
+                    enabled = excluded.enabled,
+                    auto_approve = excluded.auto_approve,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    pid,
+                    tenant_id,
+                    name,
+                    json.dumps(trigger),
+                    json.dumps(steps),
+                    1 if enabled else 0,
+                    1 if auto_approve else 0,
+                    created_at,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM playbooks WHERE id = ?", (pid,)).fetchone()
+        assert row is not None
+        return self._row_to_playbook(row)
+
+    def get_playbook(self, playbook_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM playbooks WHERE id = ? AND tenant_id = ?", (playbook_id, tenant_id)
+                ).fetchone()
+            else:
+                row = self._conn.execute("SELECT * FROM playbooks WHERE id = ?", (playbook_id,)).fetchone()
+        return self._row_to_playbook(row) if row is not None else None
+
+    def list_playbooks(
+        self, *, tenant_id: str | None = None, enabled: bool | None = None
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if enabled is not None:
+            clauses.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM playbooks {where_sql} ORDER BY updated_at DESC", tuple(params)
+            ).fetchall()
+        return [self._row_to_playbook(r) for r in rows]
+
+    @staticmethod
+    def _row_to_playbook_run(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "playbook_id": str(row["playbook_id"]),
+            "alert_id": row["alert_id"],
+            "incident_id": row["incident_id"],
+            "target_type": str(row["target_type"]),
+            "target": str(row["target"]),
+            "status": str(row["status"]),
+            "dry_run": bool(row["dry_run"]),
+            "approver": row["approver"],
+            "approved_at": row["approved_at"],
+            "rollback": json.loads(row["rollback_json"]),
+            "rolled_back_by": row["rolled_back_by"],
+            "rolled_back_at": row["rolled_back_at"],
+            "log": json.loads(row["log_json"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def create_playbook_run(
+        self,
+        *,
+        tenant_id: str,
+        playbook_id: str,
+        alert_id: str | None = None,
+        incident_id: str | None = None,
+        target_type: str = "",
+        target: str = "",
+        status: str,
+        dry_run: bool = False,
+        approver: str | None = None,
+        approved_at: datetime | str | None = None,
+        rollback: dict[str, Any] | None = None,
+        log: list[dict[str, Any]] | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        rid = f"pbrun-{uuid4().hex[:12]}"
+        app_iso = _format_utc_iso(_normalize_utc(approved_at)) if approved_at else None
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO playbook_runs (
+                    id, tenant_id, playbook_id, alert_id, incident_id, target_type, target,
+                    status, dry_run, approver, approved_at, rollback_json, log_json,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    tenant_id,
+                    playbook_id,
+                    alert_id,
+                    incident_id,
+                    target_type,
+                    target,
+                    status,
+                    1 if dry_run else 0,
+                    approver,
+                    app_iso,
+                    json.dumps(rollback or {}),
+                    json.dumps(log or []),
+                    ts_iso,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM playbook_runs WHERE id = ?", (rid,)).fetchone()
+        assert row is not None
+        return self._row_to_playbook_run(row)
+
+    def get_playbook_run(self, run_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM playbook_runs WHERE id = ? AND tenant_id = ?", (run_id, tenant_id)
+                ).fetchone()
+            else:
+                row = self._conn.execute("SELECT * FROM playbook_runs WHERE id = ?", (run_id,)).fetchone()
+        return self._row_to_playbook_run(row) if row is not None else None
+
+    def update_playbook_run(
+        self,
+        run_id: str,
+        *,
+        tenant_id: str | None = None,
+        status: str | None = None,
+        approver: str | None = None,
+        approved_at: datetime | None = None,
+        rollback: dict[str, Any] | None = None,
+        rolled_back_by: str | None = None,
+        rolled_back_at: datetime | None = None,
+        log: list[dict[str, Any]] | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            existing = self.get_playbook_run(run_id, tenant_id=tenant_id)
+            if existing is None:
+                return None
+            self._conn.execute(
+                """
+                UPDATE playbook_runs SET
+                    status = ?,
+                    approver = ?,
+                    approved_at = ?,
+                    rollback_json = ?,
+                    rolled_back_by = ?,
+                    rolled_back_at = ?,
+                    log_json = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status if status is not None else existing["status"],
+                    approver if approver is not None else existing["approver"],
+                    _format_utc_iso(_utc_now(approved_at)) if approved_at else existing["approved_at"],
+                    json.dumps(rollback if rollback is not None else existing["rollback"]),
+                    rolled_back_by if rolled_back_by is not None else existing["rolled_back_by"],
+                    _format_utc_iso(_utc_now(rolled_back_at)) if rolled_back_at else existing["rolled_back_at"],
+                    json.dumps(log if log is not None else existing["log"]),
+                    ts_iso,
+                    run_id,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM playbook_runs WHERE id = ?", (run_id,)).fetchone()
+        assert row is not None
+        return self._row_to_playbook_run(row)
+
+    def list_playbook_runs(
+        self,
+        *,
+        tenant_id: str | None = None,
+        playbook_id: str | None = None,
+        incident_id: str | None = None,
+        alert_id: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        for col, val in (
+            ("tenant_id", tenant_id),
+            ("playbook_id", playbook_id),
+            ("incident_id", incident_id),
+            ("alert_id", alert_id),
+            ("status", status),
+        ):
+            if val is not None:
+                clauses.append(f"{col} = ?")
+                params.append(val)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM playbook_runs {where_sql} ORDER BY created_at DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_playbook_run(r) for r in rows]
+
+    def add_playbook_allowlist(
+        self,
+        *,
+        tenant_id: str,
+        entity_type: str,
+        value: str,
+        reason: str = "",
+        created_by: str = "system",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        aid = f"pbal-{uuid4().hex[:12]}"
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO playbook_allowlist (id, tenant_id, entity_type, value, reason, created_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id, entity_type, value) DO UPDATE SET
+                    reason = excluded.reason,
+                    created_by = excluded.created_by
+                """,
+                (aid, tenant_id, entity_type, value, reason, created_by, ts_iso),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM playbook_allowlist WHERE tenant_id = ? AND entity_type = ? AND value = ?",
+                (tenant_id, entity_type, value),
+            ).fetchone()
+        assert row is not None
+        return dict(row)
+
+    def list_playbook_allowlist(
+        self, *, tenant_id: str | None = None, entity_type: str | None = None
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if entity_type is not None:
+            clauses.append("entity_type = ?")
+            params.append(entity_type)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM playbook_allowlist {where_sql} ORDER BY created_at DESC",
+                tuple(params),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # --- Cases & Notes (F3.2 / F3.3) ---
+
+    @staticmethod
+    def _row_to_case(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "title": str(row["title"]),
+            "description": str(row["description"]),
+            "severity": str(row["severity"]),
+            "status": str(row["status"]),
+            "assignee": row["assignee"],
+            "tags": json.loads(row["tags_json"]),
+            "incident_id": row["incident_id"],
+            "alert_ids": json.loads(row["alert_ids_json"]),
+            "resolution_type": row["resolution_type"],
+            "resolution_notes": row["resolution_notes"],
+            "sla_target_minutes": int(row["sla_target_minutes"]),
+            "sla_due_at": str(row["sla_due_at"]),
+            "sla_breached": bool(row["sla_breached"]),
+            "sla_breached_at": row["sla_breached_at"],
+            "resolved_at": row["resolved_at"],
+            "closed_at": row["closed_at"],
+            "suggested_exclusion": (
+                json.loads(row["suggested_exclusion_json"])
+                if row["suggested_exclusion_json"]
+                else None
+            ),
+            "created_by": str(row["created_by"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def create_case(
+        self,
+        *,
+        tenant_id: str,
+        title: str,
+        description: str = "",
+        severity: str = "medium",
+        status: str = "open",
+        assignee: str | None = None,
+        tags: list[str] | None = None,
+        incident_id: str | None = None,
+        alert_ids: list[str] | None = None,
+        sla_target_minutes: int,
+        sla_due_at: datetime,
+        created_by: str = "system",
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        cid = f"case-{uuid4().hex[:12]}"
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO cases (
+                    id, tenant_id, title, description, severity, status, assignee, tags_json,
+                    incident_id, alert_ids_json, sla_target_minutes, sla_due_at, created_by,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cid,
+                    tenant_id,
+                    title,
+                    description,
+                    severity,
+                    status,
+                    assignee,
+                    json.dumps(tags or []),
+                    incident_id,
+                    json.dumps(list(dict.fromkeys(alert_ids or []))),
+                    int(sla_target_minutes),
+                    _format_utc_iso(_normalize_utc(sla_due_at)),
+                    created_by,
+                    ts_iso,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM cases WHERE id = ?", (cid,)).fetchone()
+        assert row is not None
+        return self._row_to_case(row)
+
+    def get_case(self, case_id: str, *, tenant_id: str | None = None) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM cases WHERE id = ? AND tenant_id = ?", (case_id, tenant_id)
+                ).fetchone()
+            else:
+                row = self._conn.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone()
+        return self._row_to_case(row) if row is not None else None
+
+    def list_cases(
+        self,
+        *,
+        tenant_id: str | None = None,
+        status: str | None = None,
+        severity: str | None = None,
+        assignee: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        for col, val in (
+            ("tenant_id", tenant_id),
+            ("status", status),
+            ("severity", severity),
+            ("assignee", assignee),
+        ):
+            if val is not None:
+                clauses.append(f"{col} = ?")
+                params.append(val)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM cases {where_sql} ORDER BY updated_at DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_case(r) for r in rows]
+
+    def update_case_record(
+        self,
+        case_id: str,
+        *,
+        tenant_id: str | None = None,
+        fields: dict[str, Any],
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        allowed_cols = {
+            "title",
+            "description",
+            "severity",
+            "status",
+            "assignee",
+            "tags_json",
+            "incident_id",
+            "alert_ids_json",
+            "resolution_type",
+            "resolution_notes",
+            "sla_target_minutes",
+            "sla_due_at",
+            "sla_breached",
+            "sla_breached_at",
+            "resolved_at",
+            "closed_at",
+            "suggested_exclusion_json",
+        }
+        assignments: list[str] = ["updated_at = ?"]
+        params: list[Any] = [ts_iso]
+        for k, v in fields.items():
+            if k in allowed_cols:
+                assignments.append(f"{k} = ?")
+                params.append(v)
+        params.append(case_id)
+        where = "id = ?"
+        if tenant_id is not None:
+            where = "id = ? AND tenant_id = ?"
+            params.append(tenant_id)
+        with self._lock:
+            cur = self._conn.execute(
+                f"UPDATE cases SET {', '.join(assignments)} WHERE {where}",
+                tuple(params),
+            )
+            if cur.rowcount == 0:
+                self._conn.rollback()
+                return None
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone()
+        assert row is not None
+        return self._row_to_case(row)
+
+    @staticmethod
+    def _row_to_case_note(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "case_id": str(row["case_id"]),
+            "author": str(row["author"]),
+            "body": str(row["body"]),
+            "note_type": str(row["note_type"]),
+            "attachments": json.loads(row["attachments_json"]),
+            "created_at": str(row["created_at"]),
+        }
+
+    def add_case_note(
+        self,
+        *,
+        tenant_id: str,
+        case_id: str,
+        author: str,
+        body: str,
+        note_type: str = "note",
+        attachments: list[dict[str, Any]] | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        nid = f"cnote-{uuid4().hex[:12]}"
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO case_notes (id, tenant_id, case_id, author, body, note_type, attachments_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (nid, tenant_id, case_id, author, body, note_type, json.dumps(attachments or []), ts_iso),
+            )
+            self._conn.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts_iso, case_id))
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM case_notes WHERE id = ?", (nid,)).fetchone()
+        assert row is not None
+        return self._row_to_case_note(row)
+
+    def list_case_notes(self, case_id: str, *, tenant_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if tenant_id is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM case_notes WHERE case_id = ? AND tenant_id = ? ORDER BY created_at ASC",
+                    (case_id, tenant_id),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM case_notes WHERE case_id = ? ORDER BY created_at ASC",
+                    (case_id,),
+                ).fetchall()
+        return [self._row_to_case_note(r) for r in rows]
+
+    # --- Notifications & Throttling (F6.4) ---
+
+    @staticmethod
+    def _row_to_notification_channel(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "name": str(row["name"]),
+            "channel_type": str(row["channel_type"]),
+            "enabled": bool(row["enabled"]),
+            "config": json.loads(row["config_json"]),
+            "secrets_enc": row["secrets_enc"],
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_notification_channel(
+        self,
+        *,
+        channel_id: str | None = None,
+        tenant_id: str = "default",
+        name: str,
+        channel_type: str,
+        enabled: bool = True,
+        config: dict[str, Any],
+        secrets_enc: str | None = None,
+        keep_existing_secrets: bool = False,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        cid = channel_id or f"nch-{uuid4().hex[:12]}"
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT created_at, secrets_enc FROM notification_channels WHERE id = ?", (cid,)
+            ).fetchone()
+            created_at = str(existing["created_at"]) if existing else ts_iso
+            effective_secrets = (
+                existing["secrets_enc"]
+                if (keep_existing_secrets and existing is not None and secrets_enc is None)
+                else secrets_enc
+            )
+            self._conn.execute(
+                """
+                INSERT INTO notification_channels
+                    (id, tenant_id, name, channel_type, enabled, config_json, secrets_enc, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    channel_type = excluded.channel_type,
+                    enabled = excluded.enabled,
+                    config_json = excluded.config_json,
+                    secrets_enc = excluded.secrets_enc,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    cid,
+                    tenant_id,
+                    name,
+                    channel_type,
+                    1 if enabled else 0,
+                    json.dumps(config),
+                    effective_secrets,
+                    created_at,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM notification_channels WHERE id = ?", (cid,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_notification_channel(row)
+
+    def get_notification_channel(
+        self, channel_id: str, *, tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM notification_channels WHERE id = ? AND tenant_id = ?",
+                    (channel_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM notification_channels WHERE id = ?", (channel_id,)
+                ).fetchone()
+        return self._row_to_notification_channel(row) if row is not None else None
+
+    def list_notification_channels(
+        self, *, tenant_id: str | None = None, enabled: bool | None = None
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if enabled is not None:
+            clauses.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM notification_channels {where_sql} ORDER BY updated_at DESC",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_notification_channel(r) for r in rows]
+
+    def delete_notification_channel(
+        self, channel_id: str, *, tenant_id: str | None = None
+    ) -> bool:
+        with self._lock:
+            if tenant_id is not None:
+                cur = self._conn.execute(
+                    "DELETE FROM notification_channels WHERE id = ? AND tenant_id = ?",
+                    (channel_id, tenant_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    "DELETE FROM notification_channels WHERE id = ?", (channel_id,)
+                )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _row_to_notification_rule(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "name": str(row["name"]),
+            "channel_id": str(row["channel_id"]),
+            "enabled": bool(row["enabled"]),
+            "severities": json.loads(row["severities_json"]),
+            "rule_ids": json.loads(row["rule_ids_json"]),
+            "asset_tags": json.loads(row["asset_tags_json"]),
+            "throttle_max_count": int(row["throttle_max_count"]),
+            "throttle_window_seconds": int(row["throttle_window_seconds"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def upsert_notification_rule(
+        self,
+        *,
+        rule_id: str | None = None,
+        tenant_id: str = "default",
+        name: str,
+        channel_id: str,
+        enabled: bool = True,
+        severities: list[str] | None = None,
+        rule_ids: list[str] | None = None,
+        asset_tags: list[str] | None = None,
+        throttle_max_count: int = 5,
+        throttle_window_seconds: int = 300,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        rid = rule_id or f"nrule-{uuid4().hex[:12]}"
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT created_at FROM notification_rules WHERE id = ?", (rid,)
+            ).fetchone()
+            created_at = str(existing["created_at"]) if existing else ts_iso
+            self._conn.execute(
+                """
+                INSERT INTO notification_rules (
+                    id, tenant_id, name, channel_id, enabled, severities_json, rule_ids_json,
+                    asset_tags_json, throttle_max_count, throttle_window_seconds, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    channel_id = excluded.channel_id,
+                    enabled = excluded.enabled,
+                    severities_json = excluded.severities_json,
+                    rule_ids_json = excluded.rule_ids_json,
+                    asset_tags_json = excluded.asset_tags_json,
+                    throttle_max_count = excluded.throttle_max_count,
+                    throttle_window_seconds = excluded.throttle_window_seconds,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    rid,
+                    tenant_id,
+                    name,
+                    channel_id,
+                    1 if enabled else 0,
+                    json.dumps(severities or []),
+                    json.dumps(rule_ids or []),
+                    json.dumps(asset_tags or []),
+                    int(throttle_max_count),
+                    int(throttle_window_seconds),
+                    created_at,
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM notification_rules WHERE id = ?", (rid,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_notification_rule(row)
+
+    def get_notification_rule(
+        self, rule_id: str, *, tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM notification_rules WHERE id = ? AND tenant_id = ?",
+                    (rule_id, tenant_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM notification_rules WHERE id = ?", (rule_id,)
+                ).fetchone()
+        return self._row_to_notification_rule(row) if row is not None else None
+
+    def list_notification_rules(
+        self, *, tenant_id: str | None = None, enabled: bool | None = None
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if enabled is not None:
+            clauses.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM notification_rules {where_sql} ORDER BY updated_at DESC",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_notification_rule(r) for r in rows]
+
+    def delete_notification_rule(
+        self, rule_id: str, *, tenant_id: str | None = None
+    ) -> bool:
+        with self._lock:
+            if tenant_id is not None:
+                cur = self._conn.execute(
+                    "DELETE FROM notification_rules WHERE id = ? AND tenant_id = ?",
+                    (rule_id, tenant_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    "DELETE FROM notification_rules WHERE id = ?", (rule_id,)
+                )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _row_to_notification_delivery(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "channel_id": str(row["channel_id"]),
+            "rule_id": row["rule_id"],
+            "channel_type": str(row["channel_type"]),
+            "dedup_key": str(row["dedup_key"]),
+            "target_type": str(row["target_type"]),
+            "target_id": str(row["target_id"]),
+            "status": str(row["status"]),
+            "payload": json.loads(row["payload_json"]),
+            "error_message": row["error_message"],
+            "attempts": int(row["attempts"]),
+            "created_at": str(row["created_at"]),
+        }
+
+    def record_notification_delivery(
+        self,
+        *,
+        tenant_id: str,
+        channel_id: str,
+        rule_id: str | None,
+        channel_type: str,
+        dedup_key: str,
+        target_type: str,
+        target_id: str,
+        status: str,
+        payload: dict[str, Any],
+        error_message: str | None = None,
+        attempts: int = 1,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        did = f"ndel-{uuid4().hex[:12]}"
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO notification_deliveries (
+                    id, tenant_id, channel_id, rule_id, channel_type, dedup_key,
+                    target_type, target_id, status, payload_json, error_message, attempts, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    did,
+                    tenant_id,
+                    channel_id,
+                    rule_id,
+                    channel_type,
+                    dedup_key,
+                    target_type,
+                    target_id,
+                    status,
+                    json.dumps(_sanitize_value(payload)),
+                    error_message,
+                    int(attempts),
+                    ts_iso,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM notification_deliveries WHERE id = ?", (did,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_notification_delivery(row)
+
+    def count_recent_notification_deliveries(
+        self,
+        *,
+        tenant_id: str,
+        channel_id: str,
+        dedup_key: str,
+        since_iso: str,
+    ) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM notification_deliveries
+                WHERE tenant_id = ? AND channel_id = ? AND dedup_key = ?
+                  AND status IN ('sent', 'digest') AND created_at >= ?
+                """,
+                (tenant_id, channel_id, dedup_key, since_iso),
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def list_notification_deliveries(
+        self,
+        *,
+        tenant_id: str | None = None,
+        channel_id: str | None = None,
+        status: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        for col, val in (
+            ("tenant_id", tenant_id),
+            ("channel_id", channel_id),
+            ("status", status),
+        ):
+            if val is not None:
+                clauses.append(f"{col} = ?")
+                params.append(val)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM notification_deliveries {where_sql} ORDER BY created_at DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_notification_delivery(r) for r in rows]

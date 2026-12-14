@@ -185,8 +185,8 @@
         "Tests cover allowlist refusal, SLA breach detection, report generation, notification throttling, and Telegram ack"
       ],
       "priority": 15,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Implemented siem/playbooks.py, siem/cases.py, siem/notifier.py, storage tables, dashboard API endpoints, and tests."
     },
     {
       "id": "US-016",

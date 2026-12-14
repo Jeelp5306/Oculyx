@@ -273,3 +273,12 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - Keep baseline daily bucketing (`day_str`) in the same local timezone (`_to_local`) as `login_hours` so late-evening UTC timestamps (e.g., `21:42 UTC` = `03:12 IST` next day) align across `login_hours`, `source_countries`, `rare_processes`, and `event_volume`.
   - Non-tenant rules return `404` when queried via `storage.get_rule(rule_id, tenant_id=other_tenant)` and `403` when cross-tenant `?tenant_id=` is passed by a non-MSSP user.
 ---
+
+## 2026-12-14 - US-015
+- Implemented `siem/playbooks.py` (`F3.1`) + `playbooks`, `playbook_runs`, `playbook_allowlist` tables in `siem/storage.py`: safety allowlist refusing loopback/RFC1918 infrastructure IPs, Domain Controllers, admin/service accounts, and tenant-configured allowlist entries with explicit `playbook.allowlist_refused` audit logs; dry-run mode; approval gate with `confirm=true` check; reversible rollback (`unblock_ip`, `enable_user`, `unisolate_host`) via `PlaybookAdapterRegistry`; and `/v1/playbooks*` + `/v1/playbook-runs*` endpoints.
+- Implemented `siem/cases.py` (`F3.2`, `F3.3`) + `cases`, `case_notes` tables: lifecycle (`open`, `investigating`, `contained`, `resolved`, `closed`), severity SLA targets (`60m`/`240m`/`1440m`/`4320m`), `check_sla_breaches` with notification dispatch, `false_positive` `suggested_exclusion` feedback (optionally applied to `Rule.exclusions`), and Technical/Management/Compliance reports (`json`/`markdown`/`html`/`pdf`) with SHA-256 evidence hash under `/v1/cases*`.
+- Implemented `siem/notifier.py` (`F6.4`) + `notification_channels`, `notification_rules`, `notification_deliveries` tables: Fernet-encrypted channel secrets (`webhook`, `email`, `slack`, `telegram`, `whatsapp`), routing rules, window throttling/dedup, offline-safe transport injection, and HMAC-signed Telegram inline ack callbacks (`POST /v1/notifications/telegram/callback`) updating linked alert/incident/case records.
+- Added `tests/test_playbooks_cases_notifications.py` (89 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - `Alert` uses `alert_id` and `rule_title` (not `id`/`title`), and `Storage.upsert_incident` expects `created_at`/`updated_at` in `record` plus tuple entities.
+  - Telegram inline `callback_data` must stay <=64 bytes; `ack:<target_type>:<target_id>:<tenant_id>:<sig16>` keeps it compact and verifiable via HMAC-SHA256.
