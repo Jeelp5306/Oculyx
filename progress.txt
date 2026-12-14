@@ -293,3 +293,12 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
 - **Learnings for future iterations:**
   - Computing `next_id` and `entry_hash` before `INSERT INTO audit_logs` preserves append-only `BEFORE UPDATE` triggers without needing an `UPDATE` statement for `entry_hash`.
   - `Storage.create_enrolment_token` returns `(plaintext_token, metadata_dict)` and `POST /v1/enroll` expects `csr` (not `csr_pem`).
+
+---
+## 2026-12-14 - US-017
+- Extended `frontend/src/types.ts`, `frontend/src/utils/format.ts`, `frontend/src/utils/useListNavigation.ts`, and `frontend/src/api/client.ts` with Incidents, Entity Investigation, Explain, NL/DSL Search, Saved Searches, Dashboard Layouts, Tenants, Cases/Compliance summaries, role helpers (`mssp_admin`, `mssp_analyst`, `tenant_admin`, `tenant_viewer`), and automatic `tenant_id` scoping for MSSP users.
+- Added shared `EntityLink` (`EntityDrawerProvider`) and `EntityDrawer` (`frontend/src/components/EntityLink.tsx`, `frontend/src/components/EntityDrawer.tsx`) wired across Alerts, Incidents, AlertDrawer, LogExplorer, and Overview with profile summary, intel/asset badges, geo/ASN, top peers, chronological timeline, and pivot actions (filter logs, view incidents, copy).
+- Added `ExplainPanel` (`frontend/src/components/ExplainPanel.tsx`) in `AlertDrawer` and `IncidentsPage` (`frontend/src/pages/IncidentsPage.tsx`) with grouped incident chains, interactive story + tactic timeline, status updates, merge/split workflows, and redacted explanation display.
+- Upgraded `LogExplorerPage` with Natural-Language Search (`POST /v1/search/nl`), editable structured Query DSL preview/builder (`POST /v1/search`), Saved Searches (`GET/POST/DELETE /v1/saved-searches`), clickable entity pills, and `j`/`k`/`Enter` navigation.
+- Upgraded `OverviewPage`, `TopBar`, `Sidebar`, `App`, `ShortcutHelpModal`, and `styles.css` with Role-based Home switcher (`Analyst`, `Manager`, `CISO`) + `/v1/layouts` widget customization + pinned saved searches, Dark/Light theme & Compact/Comfortable density toggles (`localStorage`), MSSP tenant selector, and global keyboard shortcuts (`/`, `g o/i/a/l/d/r`, `j`/`k`, `?`).
+- Verified `cd frontend; npm run build; npx tsc --noEmit` (exit 0), `uv run pytest -v` (93 passed), and `graphify update .`.

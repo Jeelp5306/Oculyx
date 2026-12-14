@@ -214,8 +214,8 @@
         "frontend npm run build and npx tsc --noEmit pass"
       ],
       "priority": 17,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Implemented IncidentsPage (grouped chains, story timeline, merge/split, ExplainPanel), ExplainPanel in AlertDrawer, global EntityDrawer + EntityLink across Alerts/Incidents/AlertDrawer/LogExplorer, NL Search + editable Query DSL + Saved Searches in LogExplorer, Role-based Home (Analyst/Manager/CISO) + /v1/layouts customization, Dark/Light & Compact/Comfortable toggles, global shortcuts (/, g+key, j/k, ?), and MSSP tenant switcher."
     },
     {
       "id": "US-018",

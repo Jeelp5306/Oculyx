@@ -1,4 +1,4 @@
-import type { NormalizedEvent, Severity, TimeRangeKey } from '../types';
+import type { HomePersona, NormalizedEvent, Severity, TimeRangeKey, UserRole } from '../types';
 
 export function computeTimeRange(range: TimeRangeKey, now: Date = new Date()): { from: string; to: string } {
   const hours = range === '1h' ? 1 : range === '24h' ? 24 : 24 * 7;
@@ -41,6 +41,14 @@ export function formatNumber(n: number): string {
   return n.toLocaleString();
 }
 
+export function formatDurationMinutes(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) return '0m';
+  if (minutes < 60) return `${Math.round(minutes)}m`;
+  const hours = Math.floor(minutes / 60);
+  const rem = Math.round(minutes % 60);
+  return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
+}
+
 export function explainSeverity(event: NormalizedEvent): string {
   const parts: string[] = [];
   if (event.rule_ids.length > 0) {
@@ -75,3 +83,37 @@ export const SEVERITY_LABEL: Record<Severity, string> = {
   medium: 'MEDIUM',
   low: 'LOW',
 };
+
+export function isMsspRole(role: UserRole): boolean {
+  return role === 'mssp_admin' || role === 'mssp_analyst';
+}
+
+export function canMutateAnalyst(role: UserRole): boolean {
+  return (
+    role === 'admin' ||
+    role === 'analyst' ||
+    role === 'mssp_admin' ||
+    role === 'mssp_analyst' ||
+    role === 'tenant_admin'
+  );
+}
+
+export function canMutateAdmin(role: UserRole): boolean {
+  return role === 'admin' || role === 'mssp_admin' || role === 'tenant_admin';
+}
+
+export function canViewAudit(role: UserRole): boolean {
+  return (
+    role === 'admin' ||
+    role === 'auditor' ||
+    role === 'mssp_admin' ||
+    role === 'mssp_analyst' ||
+    role === 'tenant_admin'
+  );
+}
+
+export function defaultPersonaForRole(role: UserRole): HomePersona {
+  if (role === 'auditor') return 'ciso';
+  if (role === 'admin' || role === 'mssp_admin' || role === 'tenant_admin') return 'manager';
+  return 'analyst';
+}

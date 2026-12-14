@@ -3,6 +3,7 @@ import { api, ApiError } from '../api/client';
 import { SeverityBadge } from '../components/SeverityBadge';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
 import type { RuleRecord, RuleStatus, RuleTestResponse, Severity, UserRole } from '../types';
+import { canMutateAdmin, canMutateAnalyst } from '../utils/format';
 
 const SAMPLE_EVENTS_JSON = JSON.stringify(
   [
@@ -62,8 +63,8 @@ export function RulesPage({
   const [testError, setTestError] = useState<string | null>(null);
   const [runningTest, setRunningTest] = useState(false);
 
-  const isAdmin = userRole === 'admin';
-  const canTest = userRole === 'admin' || userRole === 'analyst';
+  const isAdmin = canMutateAdmin(userRole);
+  const canTest = canMutateAnalyst(userRole);
 
   const loadRules = useCallback(async () => {
     setLoading(true);

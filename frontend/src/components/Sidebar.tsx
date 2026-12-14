@@ -1,20 +1,22 @@
 import type { NavSection, UserRole } from '../types';
+import { canViewAudit } from '../utils/format';
 
 interface NavItem {
   id: NavSection;
   label: string;
-  roles?: UserRole[];
+  auditOnly?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Overview' },
+  { id: 'incidents', label: 'Incidents' },
   { id: 'alerts', label: 'Alerts' },
   { id: 'logs', label: 'Log Explorer' },
   { id: 'devices', label: 'Devices' },
   { id: 'rules', label: 'Rules' },
   { id: 'reports', label: 'Reports' },
   { id: 'settings', label: 'Settings' },
-  { id: 'audit', label: 'Audit Trail', roles: ['admin', 'auditor'] },
+  { id: 'audit', label: 'Audit Trail', auditOnly: true },
 ];
 
 export function Sidebar({
@@ -44,7 +46,7 @@ export function Sidebar({
       </div>
 
       <nav className="sidebar-nav">
-        {NAV_ITEMS.filter((item) => !item.roles || item.roles.includes(role)).map((item) => {
+        {NAV_ITEMS.filter((item) => !item.auditOnly || canViewAudit(role)).map((item) => {
           const isActive = active === item.id;
           return (
             <button

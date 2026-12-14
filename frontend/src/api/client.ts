@@ -4,17 +4,35 @@ import type {
   AlertStatus,
   AuditEntry,
   AuthUser,
+  CaseSummaryRecord,
+  CertinSummary,
+  DashboardLayoutData,
+  DashboardLayoutRecord,
   DeviceOS,
   DeviceRecord,
   DeviceType,
+  DPDPSummary,
+  DSLSearchResponse,
   EnrolmentTokenResponse,
+  EntityProfile,
+  EntityTimelineResponse,
+  EntityType,
+  ExplanationResponse,
+  IncidentDetail,
+  IncidentRecord,
+  IncidentSplitResponse,
+  IncidentStatus,
   LogFilters,
+  NLSearchResponse,
   NormalizedEvent,
+  QueryDSL,
   RuleRecord,
   RuleStatus,
   RuleTestResponse,
+  SavedSearchRecord,
   Severity,
   StatsResponse,
+  TenantRecord,
 } from '../types';
 
 export class ApiError extends Error {
@@ -41,6 +59,7 @@ export class ApiError extends Error {
 
 let inMemoryCsrfToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+let activeTenantId: string | null = null;
 
 export function setCsrfToken(token: string | null): void {
   inMemoryCsrfToken = token;
@@ -50,9 +69,25 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
 }
 
+export function setActiveTenantId(tenantId: string | null): void {
+  activeTenantId = tenantId && tenantId.trim() ? tenantId.trim() : null;
+}
+
+export function getActiveTenantId(): string | null {
+  return activeTenantId;
+}
+
+function appendTenantParam(path: string): string {
+  if (!activeTenantId) return path;
+  if (path.startsWith('/v1/auth/') || path === '/v1/tenants') return path;
+  if (path.includes('tenant_id=')) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}tenant_id=${encodeURIComponent(activeTenantId)}`;
+}
+
 async function request<T>(
   path: string,
-  options: RequestInit & { skipAuthRedirect?: boolean } = {},
+  options: RequestInit & { skipAuthRedirect?: boolean; skipTenantParam?: boolean } = {},
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers || {});
@@ -63,7 +98,9 @@ async function request<T>(
     headers.set('X-CSRF-Token', inMemoryCsrfToken);
   }
 
-  const res = await fetch(path, {
+  const finalPath = options.skipTenantParam ? path : appendTenantParam(path);
+
+  const res = await fetch(finalPath, {
     ...options,
     method,
     headers,
@@ -103,37 +140,46 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ username, password }),
       skipAuthRedirect: true,
+      skipTenantParam: true,
     });
   },
 
   async verifyMfa(
     challengeToken: string,
     code: string,
-  ): Promise<{ user: AuthUser; csrf_token: string }> {
-    const res = await request<{ user: AuthUser; csrf_token: string }>('/v1/auth/mfa', {
+  ): Promise<{ user: AuthUser; tenant_id?: string; csrf_token: string }> {
+    const res = await request<{ user: AuthUser; tenant_id?: string; csrf_token: string }>('/v1/auth/mfa', {
       method: 'POST',
       body: JSON.stringify({ challenge_token: challengeToken, code }),
       skipAuthRedirect: true,
+      skipTenantParam: true,
     });
     setCsrfToken(res.csrf_token);
     return res;
   },
 
-  async me(): Promise<{ username: string; role: AuthUser['role']; csrf_token: string }> {
-    const res = await request<{ username: string; role: AuthUser['role']; csrf_token: string }>(
-      '/v1/auth/me',
-      { skipAuthRedirect: true },
-    );
+  async me(): Promise<{ username: string; role: AuthUser['role']; tenant_id?: string; csrf_token: string }> {
+    const res = await request<{
+      username: string;
+      role: AuthUser['role'];
+      tenant_id?: string;
+      csrf_token: string;
+    }>('/v1/auth/me', { skipAuthRedirect: true, skipTenantParam: true });
     setCsrfToken(res.csrf_token);
     return res;
   },
 
   async logout(): Promise<void> {
     try {
-      await request('/v1/auth/logout', { method: 'POST', skipAuthRedirect: true });
+      await request('/v1/auth/logout', { method: 'POST', skipAuthRedirect: true, skipTenantParam: true });
     } finally {
       setCsrfToken(null);
+      setActiveTenantId(null);
     }
+  },
+
+  getTenants(): Promise<{ items: TenantRecord[] }> {
+    return request('/v1/tenants', { skipTenantParam: true });
   },
 
   getStats(from: string, to: string): Promise<StatsResponse> {
@@ -196,6 +242,153 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     });
+  },
+
+  explainAlert(alertId: string, refresh = false): Promise<ExplanationResponse> {
+    const qs = refresh ? '?refresh=true' : '';
+    return request(`/v1/alerts/${encodeURIComponent(alertId)}/explain${qs}`, {
+      method: 'POST',
+    });
+  },
+
+  /* --- Incidents (F1.1 + F1.3) --- */
+  getIncidents(params: {
+    status?: IncidentStatus | '';
+    severity?: Severity | '';
+    q?: string;
+    limit?: number;
+  } = {}): Promise<{ items: IncidentRecord[] }> {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.severity) qs.set('severity', params.severity);
+    if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/v1/incidents${suffix}`);
+  },
+
+  getIncidentDetail(incidentId: string): Promise<IncidentDetail> {
+    return request(`/v1/incidents/${encodeURIComponent(incidentId)}`);
+  },
+
+  updateIncident(
+    incidentId: string,
+    body: { status?: IncidentStatus; title?: string },
+  ): Promise<IncidentRecord> {
+    return request(`/v1/incidents/${encodeURIComponent(incidentId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  mergeIncidents(targetId: string, sourceIds: string[]): Promise<IncidentRecord> {
+    return request(`/v1/incidents/${encodeURIComponent(targetId)}/merge`, {
+      method: 'POST',
+      body: JSON.stringify({ source_ids: sourceIds }),
+    });
+  },
+
+  splitIncident(
+    incidentId: string,
+    alertIds: string[],
+    title?: string,
+  ): Promise<IncidentSplitResponse> {
+    return request(`/v1/incidents/${encodeURIComponent(incidentId)}/split`, {
+      method: 'POST',
+      body: JSON.stringify({ alert_ids: alertIds, ...(title?.trim() ? { title: title.trim() } : {}) }),
+    });
+  },
+
+  explainIncident(incidentId: string, refresh = false): Promise<ExplanationResponse> {
+    const qs = refresh ? '?refresh=true' : '';
+    return request(`/v1/incidents/${encodeURIComponent(incidentId)}/explain${qs}`, {
+      method: 'POST',
+    });
+  },
+
+  /* --- Entities (F1.2) --- */
+  getEntityProfile(type: EntityType, value: string, limit = 500): Promise<EntityProfile> {
+    return request(
+      `/v1/entities/${encodeURIComponent(type)}/${encodeURIComponent(value)}?limit=${limit}`,
+    );
+  },
+
+  getEntityTimeline(
+    type: EntityType,
+    value: string,
+    order: 'asc' | 'desc' = 'asc',
+    limit = 500,
+  ): Promise<EntityTimelineResponse> {
+    return request(
+      `/v1/entities/${encodeURIComponent(type)}/${encodeURIComponent(value)}/timeline?order=${order}&limit=${limit}`,
+    );
+  },
+
+  /* --- Search & Saved Searches (F1.4, F6.2) --- */
+  nlSearch(text: string): Promise<NLSearchResponse> {
+    return request('/v1/search/nl', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  },
+
+  dslSearch(dsl: QueryDSL): Promise<DSLSearchResponse> {
+    return request('/v1/search', {
+      method: 'POST',
+      body: JSON.stringify({ dsl }),
+    });
+  },
+
+  getSavedSearches(): Promise<{ items: SavedSearchRecord[] }> {
+    return request('/v1/saved-searches');
+  },
+
+  createSavedSearch(body: {
+    name: string;
+    dsl: QueryDSL;
+    shared: boolean;
+    pin_as_widget: boolean;
+  }): Promise<SavedSearchRecord> {
+    return request('/v1/saved-searches', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  deleteSavedSearch(searchId: string): Promise<{ deleted: boolean; id: string }> {
+    return request(`/v1/saved-searches/${encodeURIComponent(searchId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  /* --- Dashboard Layouts (F6.2) --- */
+  getLayouts(): Promise<{ items: DashboardLayoutRecord[] }> {
+    return request('/v1/layouts');
+  },
+
+  upsertLayout(body: {
+    id?: string;
+    name: string;
+    layout: DashboardLayoutData;
+    shared: boolean;
+  }): Promise<DashboardLayoutRecord> {
+    return request('/v1/layouts', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
+  /* --- Persona Home Summaries (Cases & Compliance) --- */
+  getCases(): Promise<{ items: CaseSummaryRecord[] }> {
+    return request('/v1/cases?limit=200');
+  },
+
+  getDpdpSummary(): Promise<DPDPSummary> {
+    return request('/v1/compliance/dpdp/summary');
+  },
+
+  getCertinSummary(): Promise<CertinSummary> {
+    return request('/v1/compliance/certin/summary');
   },
 
   getDevices(): Promise<{ items: DeviceRecord[] }> {

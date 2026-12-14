@@ -3,6 +3,7 @@ import { api, ApiError } from '../api/client';
 import { DeviceStatusBadge, EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
 import { Timestamp } from '../components/Timestamp';
 import type { DeviceRecord, DeviceType, EnrolmentTokenResponse, UserRole } from '../types';
+import { canMutateAdmin } from '../utils/format';
 
 export function DevicesPage({
   userRole,
@@ -26,7 +27,7 @@ export function DevicesPage({
   const [copied, setCopied] = useState(false);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
 
-  const isAdmin = userRole === 'admin';
+  const isAdmin = canMutateAdmin(userRole);
 
   const loadDevices = useCallback(async () => {
     setLoading(true);

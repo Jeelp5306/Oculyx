@@ -1,26 +1,41 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from './api/client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  api,
+  ApiError,
+  setActiveTenantId,
+  setCsrfToken,
+  setUnauthorizedHandler,
+} from './api/client';
 import { AlertDrawer } from './components/AlertDrawer';
+import { EntityDrawer } from './components/EntityDrawer';
+import { EntityDrawerProvider, type SelectedEntity } from './components/EntityLink';
 import { LoginScreen } from './components/LoginScreen';
+import { ShortcutHelpModal } from './components/ShortcutHelpModal';
 import { Sidebar } from './components/Sidebar';
 import { SkeletonRows } from './components/StateBlocks';
 import { TopBar } from './components/TopBar';
 import { AlertsPage } from './pages/AlertsPage';
 import { AuditPage } from './pages/AuditPage';
 import { DevicesPage } from './pages/DevicesPage';
+import { IncidentsPage } from './pages/IncidentsPage';
 import { LogExplorerPage } from './pages/LogExplorerPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { ReportsPage, SettingsPage } from './pages/ReportsSettingsPages';
 import { RulesPage } from './pages/RulesPage';
 import type {
   AuthUser,
+  DensityMode,
   LogFilters,
   NavSection,
+  QueryDSL,
   Severity,
   StatsResponse,
+  TenantRecord,
+  ThemeMode,
   TimeRangeKey,
 } from './types';
-import { computeTimeRange } from './utils/format';
+import { computeTimeRange, isMsspRole } from './utils/format';
+import { isTypingTarget } from './utils/useListNavigation';
 
 const EMPTY_LOG_FILTERS: LogFilters = {
   severity: '',
@@ -32,6 +47,22 @@ const EMPTY_LOG_FILTERS: LogFilters = {
   q: '',
 };
 
+function readStoredTheme(): ThemeMode {
+  try {
+    return window.localStorage.getItem('siem.theme') === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function readStoredDensity(): DensityMode {
+  try {
+    return window.localStorage.getItem('siem.density') === 'compact' ? 'compact' : 'comfortable';
+  } catch {
+    return 'comfortable';
+  }
+}
+
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -39,7 +70,17 @@ export function App() {
   const [section, setSection] = useState<NavSection>('overview');
   const [timeRange, setTimeRange] = useState<TimeRangeKey>('24h');
   const [logFilters, setLogFilters] = useState<LogFilters>(EMPTY_LOG_FILTERS);
+  const [pendingDsl, setPendingDsl] = useState<QueryDSL | null>(null);
+  const [incidentQuery, setIncidentQuery] = useState('');
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
+  const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+
+  const [theme, setTheme] = useState<ThemeMode>(readStoredTheme);
+  const [density, setDensity] = useState<DensityMode>(readStoredDensity);
+
+  const [tenants, setTenants] = useState<TenantRecord[]>([]);
+  const [selectedTenantId, setSelectedTenantId] = useState('');
 
   const [live, setLive] = useState(true);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -51,11 +92,33 @@ export function App() {
   const [statsError, setStatsError] = useState<string | null>(null);
   const [openAlertCount, setOpenAlertCount] = useState<number | null>(null);
 
+  const pendingGotoRef = useRef<number>(0);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem('siem.theme', theme);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.dataset.density = density;
+    try {
+      window.localStorage.setItem('siem.density', density);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [density]);
+
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setUser(null);
       setStats(null);
       setSelectedAlertId(null);
+      setSelectedEntity(null);
+      setActiveTenantId(null);
     });
     return () => setUnauthorizedHandler(null);
   }, []);
@@ -66,7 +129,7 @@ export function App() {
       .me()
       .then((me) => {
         if (!cancelled) {
-          setUser({ username: me.username, role: me.role });
+          setUser({ username: me.username, role: me.role, tenant_id: me.tenant_id });
         }
       })
       .catch(() => {
@@ -82,6 +145,27 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!user || !isMsspRole(user.role)) {
+      setTenants([]);
+      setSelectedTenantId('');
+      setActiveTenantId(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getTenants()
+      .then((res) => {
+        if (!cancelled) setTenants(res.items);
+      })
+      .catch(() => {
+        if (!cancelled) setTenants([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const loadStats = useCallback(async () => {
     if (!user) return;
@@ -125,6 +209,53 @@ export function App() {
     return () => window.clearInterval(clock);
   }, [user]);
 
+  // Global keyboard shortcuts (/, g + key, ?)
+  useEffect(() => {
+    if (!user) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
+
+      const now = Date.now();
+      if (pendingGotoRef.current && now - pendingGotoRef.current <= 1000) {
+        const key = e.key.toLowerCase();
+        const routeMap: Record<string, NavSection> = {
+          o: 'overview',
+          i: 'incidents',
+          a: 'alerts',
+          l: 'logs',
+          d: 'devices',
+          r: 'rules',
+        };
+        pendingGotoRef.current = 0;
+        if (routeMap[key]) {
+          e.preventDefault();
+          setSection(routeMap[key]);
+          return;
+        }
+      }
+
+      if (e.key === '/') {
+        e.preventDefault();
+        const nlInput = document.getElementById('nl-search-input');
+        const globalInput = document.getElementById('global-search-input');
+        (nlInput ?? globalInput)?.focus();
+        return;
+      }
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutHelpOpen((v) => !v);
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'g') {
+        pendingGotoRef.current = now;
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [user]);
+
   function handleRefresh() {
     setRefreshTick((t) => t + 1);
   }
@@ -142,7 +273,32 @@ export function App() {
   function handleSelectDeviceLogs(deviceId: string) {
     setLogFilters({ ...EMPTY_LOG_FILTERS, device_id: deviceId });
     setSelectedAlertId(null);
+    setSelectedEntity(null);
     setSection('logs');
+  }
+
+  function handlePivotLogsFromEntity(entity: SelectedEntity) {
+    const next: LogFilters = { ...EMPTY_LOG_FILTERS };
+    if (entity.type === 'ip') next.src_ip = entity.value;
+    else if (entity.type === 'user') next.user = entity.value;
+    else next.q = entity.value;
+    setLogFilters(next);
+    setSelectedEntity(null);
+    setSelectedAlertId(null);
+    setSection('logs');
+  }
+
+  function handlePivotIncidentsFromEntity(query: string) {
+    setIncidentQuery(query);
+    setSelectedEntity(null);
+    setSelectedAlertId(null);
+    setSection('incidents');
+  }
+
+  function handleTenantChange(tid: string) {
+    setSelectedTenantId(tid);
+    setActiveTenantId(tid || null);
+    setRefreshTick((t) => t + 1);
   }
 
   async function handleLogout() {
@@ -150,6 +306,9 @@ export function App() {
     setUser(null);
     setStats(null);
     setSelectedAlertId(null);
+    setSelectedEntity(null);
+    setSelectedTenantId('');
+    setActiveTenantId(null);
     setSection('overview');
   }
 
@@ -180,90 +339,139 @@ export function App() {
     (lastUpdated !== null && nowMs - new Date(lastUpdated).getTime() > 60000) ||
     statsError !== null;
 
-  return (
-    <div className="app-shell">
-      <Sidebar
-        active={section}
-        role={user.role}
-        openAlertCount={openAlertCount}
-        onNavigate={setSection}
-      />
+  const listShortcutsActive = !selectedAlertId && !selectedEntity && !shortcutHelpOpen;
 
-      <div className="app-main">
-        <TopBar
-          user={user}
-          timeRange={timeRange}
-          onTimeRangeChange={setTimeRange}
-          globalQuery={logFilters.q}
-          onGlobalSearch={handleGlobalSearch}
-          live={live}
-          onToggleLive={() => setLive((v) => !v)}
-          onRefresh={handleRefresh}
-          lastUpdated={lastUpdated}
-          isStale={isStale}
-          onLogout={handleLogout}
+  return (
+    <EntityDrawerProvider value={(ent) => setSelectedEntity(ent)}>
+      <div className="app-shell">
+        <Sidebar
+          active={section}
+          role={user.role}
+          openAlertCount={openAlertCount}
+          onNavigate={setSection}
         />
 
-        <main className="main-content">
-          {section === 'overview' ? (
-            <OverviewPage
-              stats={stats}
-              loading={statsLoading}
-              error={statsError}
-              timeRange={timeRange}
-              onRetry={handleRefresh}
-              onSelectSeverity={handleSelectSeverityFromOverview}
-              onSelectDevice={handleSelectDeviceLogs}
-              onOpenAlert={(id) => setSelectedAlertId(id)}
-              onNavigate={setSection}
-            />
-          ) : null}
+        <div className="app-main">
+          <TopBar
+            user={user}
+            timeRange={timeRange}
+            onTimeRangeChange={setTimeRange}
+            globalQuery={logFilters.q}
+            onGlobalSearch={handleGlobalSearch}
+            live={live}
+            onToggleLive={() => setLive((v) => !v)}
+            onRefresh={handleRefresh}
+            lastUpdated={lastUpdated}
+            isStale={isStale}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            density={density}
+            onToggleDensity={() => setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'))}
+            onOpenShortcuts={() => setShortcutHelpOpen(true)}
+            tenants={tenants}
+            selectedTenantId={selectedTenantId}
+            onTenantChange={handleTenantChange}
+            onLogout={handleLogout}
+          />
 
-          {section === 'alerts' ? (
-            <AlertsPage
-              refreshTick={refreshTick}
-              onOpenAlert={(id) => setSelectedAlertId(id)}
-              onCountsChange={() => {}}
-            />
-          ) : null}
+          <main className="main-content">
+            {section === 'overview' ? (
+              <OverviewPage
+                userRole={user.role}
+                stats={stats}
+                loading={statsLoading}
+                error={statsError}
+                timeRange={timeRange}
+                refreshTick={refreshTick}
+                onRetry={handleRefresh}
+                onSelectSeverity={handleSelectSeverityFromOverview}
+                onSelectDevice={handleSelectDeviceLogs}
+                onOpenAlert={(id) => setSelectedAlertId(id)}
+                onNavigate={setSection}
+                onRunSavedDsl={(dsl) => {
+                  setPendingDsl(dsl);
+                  setSection('logs');
+                }}
+              />
+            ) : null}
 
-          {section === 'logs' ? (
-            <LogExplorerPage
-              filters={logFilters}
-              onFiltersChange={setLogFilters}
-              timeRange={timeRange}
-              onTimeRangeChange={setTimeRange}
-              severityCounts={stats ? stats.severity_counts : null}
-              refreshTick={refreshTick}
-            />
-          ) : null}
+            {section === 'incidents' ? (
+              <IncidentsPage
+                userRole={user.role}
+                refreshTick={refreshTick}
+                initialQuery={incidentQuery}
+                onOpenAlert={(id) => setSelectedAlertId(id)}
+                shortcutsEnabled={listShortcutsActive}
+              />
+            ) : null}
 
-          {section === 'devices' ? (
-            <DevicesPage
-              userRole={user.role}
-              refreshTick={refreshTick}
-              onInspectDeviceLogs={handleSelectDeviceLogs}
-            />
-          ) : null}
+            {section === 'alerts' ? (
+              <AlertsPage
+                refreshTick={refreshTick}
+                onOpenAlert={(id) => setSelectedAlertId(id)}
+                onCountsChange={() => {}}
+                shortcutsEnabled={listShortcutsActive}
+              />
+            ) : null}
 
-          {section === 'rules' ? <RulesPage userRole={user.role} refreshTick={refreshTick} /> : null}
+            {section === 'logs' ? (
+              <LogExplorerPage
+                filters={logFilters}
+                onFiltersChange={setLogFilters}
+                timeRange={timeRange}
+                onTimeRangeChange={setTimeRange}
+                severityCounts={stats ? stats.severity_counts : null}
+                refreshTick={refreshTick}
+                initialDsl={pendingDsl}
+                onConsumedInitialDsl={() => setPendingDsl(null)}
+                shortcutsEnabled={listShortcutsActive}
+              />
+            ) : null}
 
-          {section === 'reports' ? <ReportsPage timeRange={timeRange} /> : null}
+            {section === 'devices' ? (
+              <DevicesPage
+                userRole={user.role}
+                refreshTick={refreshTick}
+                onInspectDeviceLogs={handleSelectDeviceLogs}
+              />
+            ) : null}
 
-          {section === 'settings' ? <SettingsPage user={user} /> : null}
+            {section === 'rules' ? <RulesPage userRole={user.role} refreshTick={refreshTick} /> : null}
 
-          {section === 'audit' ? <AuditPage userRole={user.role} refreshTick={refreshTick} /> : null}
-        </main>
+            {section === 'reports' ? <ReportsPage timeRange={timeRange} /> : null}
+
+            {section === 'settings' ? <SettingsPage user={user} /> : null}
+
+            {section === 'audit' ? <AuditPage userRole={user.role} refreshTick={refreshTick} /> : null}
+          </main>
+        </div>
+
+        <AlertDrawer
+          alertId={selectedAlertId}
+          userRole={user.role}
+          onClose={() => setSelectedAlertId(null)}
+          onUpdated={handleRefresh}
+          onOpenEventInExplorer={handleSelectDeviceLogs}
+        />
+
+        <EntityDrawer
+          entity={selectedEntity}
+          onClose={() => setSelectedEntity(null)}
+          onSelectEntity={(next) => setSelectedEntity(next)}
+          onPivotLogs={handlePivotLogsFromEntity}
+          onPivotIncidents={handlePivotIncidentsFromEntity}
+          onOpenAlert={(id) => {
+            setSelectedEntity(null);
+            setSelectedAlertId(id);
+          }}
+        />
+
+        <ShortcutHelpModal
+          open={shortcutHelpOpen}
+          onClose={() => setShortcutHelpOpen(false)}
+        />
       </div>
-
-      <AlertDrawer
-        alertId={selectedAlertId}
-        userRole={user.role}
-        onClose={() => setSelectedAlertId(null)}
-        onUpdated={handleRefresh}
-        onOpenEventInExplorer={handleSelectDeviceLogs}
-      />
-    </div>
+    </EntityDrawerProvider>
   );
 }
 

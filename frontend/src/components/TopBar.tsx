@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import type { AuthUser, TimeRangeKey } from '../types';
+import type { AuthUser, DensityMode, TenantRecord, ThemeMode, TimeRangeKey } from '../types';
+import { isMsspRole } from '../utils/format';
 import { Timestamp } from './Timestamp';
 
 export function TopBar({
@@ -13,6 +14,14 @@ export function TopBar({
   onRefresh,
   lastUpdated,
   isStale,
+  theme,
+  onToggleTheme,
+  density,
+  onToggleDensity,
+  onOpenShortcuts,
+  tenants,
+  selectedTenantId,
+  onTenantChange,
   onLogout,
 }: {
   user: AuthUser;
@@ -25,6 +34,14 @@ export function TopBar({
   onRefresh: () => void;
   lastUpdated: string | null;
   isStale: boolean;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
+  density: DensityMode;
+  onToggleDensity: () => void;
+  onOpenShortcuts: () => void;
+  tenants: TenantRecord[];
+  selectedTenantId: string;
+  onTenantChange: (tenantId: string) => void;
   onLogout: () => void;
 }) {
   const [draftQuery, setDraftQuery] = useState(globalQuery);
@@ -61,15 +78,66 @@ export function TopBar({
               type="search"
               value={draftQuery}
               onChange={(e) => setDraftQuery(e.target.value)}
-              placeholder="Search logs (plain text: user, IP, command, message)..."
+              placeholder="Search logs (/ to focus)..."
             />
             <button type="submit" className="btn btn-secondary btn-sm">
               Search
             </button>
           </form>
+
+          {isMsspRole(user.role) && tenants.length > 0 ? (
+            <div className="field-inline">
+              <label htmlFor="tenant-scope-select" className="muted small-meta">
+                Tenant
+              </label>
+              <select
+                id="tenant-scope-select"
+                value={selectedTenantId}
+                onChange={(e) => onTenantChange(e.target.value)}
+                aria-label="Tenant scope"
+              >
+                <option value="">All Tenants</option>
+                {tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
         </div>
 
         <div className="topbar-right">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onToggleTheme}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            title="Toggle Dark / Light theme"
+          >
+            {theme === 'dark' ? '☀ Light' : '☾ Dark'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onToggleDensity}
+            aria-label={`Switch to ${density === 'comfortable' ? 'compact' : 'comfortable'} density`}
+            title="Toggle Comfortable / Compact density"
+          >
+            {density === 'comfortable' ? 'Compact' : 'Comfortable'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onOpenShortcuts}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+          >
+            ?
+          </button>
+
           <button
             type="button"
             className={`btn btn-sm ${live ? 'btn-live' : 'btn-secondary'}`}

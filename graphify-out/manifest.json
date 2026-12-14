@@ -36,21 +36,21 @@
     "semantic_hash": ""
   },
   "frontend/src/App.tsx": {
-    "mtime": 1797148613.7421174,
-    "seen": 1797152875.8453083,
-    "ast_hash": "c9b345a5772c4b3b13cfa8788bfa237b",
+    "mtime": 1797233560.0397224,
+    "seen": 1797233624.4798534,
+    "ast_hash": "7da6a6cbbc1fa838a353ff5b6a681a43",
     "semantic_hash": ""
   },
   "frontend/src/api/client.ts": {
-    "mtime": 1797148472.9663801,
-    "seen": 1797152875.8453095,
-    "ast_hash": "ec121024ed3d03497005273ecb5598d1",
+    "mtime": 1797233372.948478,
+    "seen": 1797233624.4798548,
+    "ast_hash": "a02f4574d7c3acffbb88f36376e5ef12",
     "semantic_hash": ""
   },
   "frontend/src/components/AlertDrawer.tsx": {
-    "mtime": 1797148530.6116855,
-    "seen": 1797152875.8453102,
-    "ast_hash": "d0b6721cc4b5721076e6b96c85daa32b",
+    "mtime": 1797233423.28881,
+    "seen": 1797233624.479856,
+    "ast_hash": "df387a026e337c3f0654f39d916442e8",
     "semantic_hash": ""
   },
   "frontend/src/components/EventsChart.tsx": {
@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "frontend/src/components/Sidebar.tsx": {
-    "mtime": 1797148501.7635455,
-    "seen": 1797152875.845314,
-    "ast_hash": "9431ce84fe4dac5fd7609fe6dfd3caba",
+    "mtime": 1797233532.7808113,
+    "seen": 1797233624.4798648,
+    "ast_hash": "61342b22f1c98a1520bfe52f73b8d2ae",
     "semantic_hash": ""
   },
   "frontend/src/components/StateBlocks.tsx": {
@@ -90,9 +90,9 @@
     "semantic_hash": ""
   },
   "frontend/src/components/TopBar.tsx": {
-    "mtime": 1797148501.7800932,
-    "seen": 1797152875.845317,
-    "ast_hash": "ad5214cd7bf4f818ee5047cccdd74a62",
+    "mtime": 1797233533.1099787,
+    "seen": 1797233624.479868,
+    "ast_hash": "4f5220dd6f5473860555f0669e4db4e1",
     "semantic_hash": ""
   },
   "frontend/src/main.tsx": {
@@ -102,33 +102,33 @@
     "semantic_hash": ""
   },
   "frontend/src/pages/AlertsPage.tsx": {
-    "mtime": 1797148530.6390364,
-    "seen": 1797152875.8453183,
-    "ast_hash": "cd273554f1b37de5f3ec812c996809f7",
+    "mtime": 1797233423.477751,
+    "seen": 1797233624.4798696,
+    "ast_hash": "7be43cfad4a029982e810a8af4248d13",
     "semantic_hash": ""
   },
   "frontend/src/pages/AuditPage.tsx": {
-    "mtime": 1797148576.9858584,
-    "seen": 1797152875.8453193,
-    "ast_hash": "ee32c594e88b7f72139cf880d59cdd1e",
+    "mtime": 1797233535.118298,
+    "seen": 1797233624.4798708,
+    "ast_hash": "bd097fff3ccf47e2bec4b31228d6a4f3",
     "semantic_hash": ""
   },
   "frontend/src/pages/DevicesPage.tsx": {
-    "mtime": 1797148576.949926,
-    "seen": 1797152875.8453202,
-    "ast_hash": "174349d37b4d3ff28bc6ee4ebd83a665",
+    "mtime": 1797233533.6755605,
+    "seen": 1797233624.4798715,
+    "ast_hash": "e9c8f95456f396656794d43cba683270",
     "semantic_hash": ""
   },
   "frontend/src/pages/LogExplorerPage.tsx": {
-    "mtime": 1797148576.9333506,
-    "seen": 1797152875.8453212,
-    "ast_hash": "863a1c503a80e92975154e579bbba9cd",
+    "mtime": 1797233559.8057814,
+    "seen": 1797233624.4798732,
+    "ast_hash": "02a9b3dfc48a4d8aa5b89c0e23ac1981",
     "semantic_hash": ""
   },
   "frontend/src/pages/OverviewPage.tsx": {
-    "mtime": 1797148530.6244862,
-    "seen": 1797152875.845322,
-    "ast_hash": "aad48051984b0b32dcb1922614e42d1d",
+    "mtime": 1797233517.3047876,
+    "seen": 1797233624.4798748,
+    "ast_hash": "ba61eff5c8d918512a7b2304c0f1df3a",
     "semantic_hash": ""
   },
   "frontend/src/pages/ReportsSettingsPages.tsx": {
@@ -138,27 +138,27 @@
     "semantic_hash": ""
   },
   "frontend/src/pages/RulesPage.tsx": {
-    "mtime": 1797148576.9682877,
-    "seen": 1797152875.8453252,
-    "ast_hash": "25ee5a9325ea5428ab782bd6fa3a1777",
+    "mtime": 1797233534.4646235,
+    "seen": 1797233624.4798768,
+    "ast_hash": "ec252fa199e5ba686b43e12a6f13dd5e",
     "semantic_hash": ""
   },
   "frontend/src/styles.css": {
-    "mtime": 1797148613.7794447,
-    "seen": 1797152875.8453271,
-    "ast_hash": "afe5939d6bcd098359c330392ece2bc2",
+    "mtime": 1797233560.2726514,
+    "seen": 1797233624.4798777,
+    "ast_hash": "e0439df680516d5cb7cbd832bd9c5007",
     "semantic_hash": ""
   },
   "frontend/src/types.ts": {
-    "mtime": 1797148472.8942575,
-    "seen": 1797152875.8453279,
-    "ast_hash": "78d42483adefcf3b8325a80ea2ac506a",
+    "mtime": 1797233356.7627933,
+    "seen": 1797233624.4798787,
+    "ast_hash": "778bdfa5e3a5d42bde6973ba2276d3f3",
     "semantic_hash": ""
   },
   "frontend/src/utils/format.ts": {
-    "mtime": 1797148473.0512097,
-    "seen": 1797152875.8453286,
-    "ast_hash": "8690c70351acd7665fb505fd78ee1f9f",
+    "mtime": 1797233356.9956286,
+    "seen": 1797233624.4798796,
+    "ast_hash": "4a5fbe72f63153e8e2703d07d2772175",
     "semantic_hash": ""
   },
   "frontend/tsconfig.json": {
@@ -537,6 +537,42 @@
     "mtime": 1797232938.720509,
     "seen": 1797233033.6892948,
     "ast_hash": "24710b26301ac10fe506489edabcd034",
+    "semantic_hash": ""
+  },
+  "frontend/src/components/EntityDrawer.tsx": {
+    "mtime": 1797233400.6138365,
+    "seen": 1797233624.4798577,
+    "ast_hash": "25b20a923138b643af284d74ad21ba53",
+    "semantic_hash": ""
+  },
+  "frontend/src/components/EntityLink.tsx": {
+    "mtime": 1797233400.3553011,
+    "seen": 1797233624.4798586,
+    "ast_hash": "a258f4e7cd1a68cdc3aaa91567b5d51d",
+    "semantic_hash": ""
+  },
+  "frontend/src/components/ExplainPanel.tsx": {
+    "mtime": 1797233400.8683307,
+    "seen": 1797233624.4798608,
+    "ast_hash": "d86dfa5bc822039775ded595e3500d4c",
+    "semantic_hash": ""
+  },
+  "frontend/src/components/ShortcutHelpModal.tsx": {
+    "mtime": 1797233401.1191452,
+    "seen": 1797233624.4798641,
+    "ast_hash": "0306efd3918e8060e29952d2e63d60fb",
+    "semantic_hash": ""
+  },
+  "frontend/src/pages/IncidentsPage.tsx": {
+    "mtime": 1797233446.9624326,
+    "seen": 1797233624.4798722,
+    "ast_hash": "815ad464bb978762bccf87e0976c3f64",
+    "semantic_hash": ""
+  },
+  "frontend/src/utils/useListNavigation.ts": {
+    "mtime": 1797233423.0594,
+    "seen": 1797233624.479881,
+    "ast_hash": "68691033b4e023747e0c900adf852af2",
     "semantic_hash": ""
   },
   "frontend/package-lock.json": {

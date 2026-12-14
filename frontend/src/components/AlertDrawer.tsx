@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api/client';
 import type { AlertDetail, AlertStatus, UserRole } from '../types';
-import { explainSeverity } from '../utils/format';
+import { canMutateAnalyst, explainSeverity } from '../utils/format';
+import { EntityLink } from './EntityLink';
+import { ExplainPanel } from './ExplainPanel';
 import { SeverityBadge } from './SeverityBadge';
 import { AlertStatusBadge, ErrorState, SkeletonRows } from './StateBlocks';
 import { Timestamp } from './Timestamp';
@@ -29,7 +31,7 @@ export function AlertDrawer({
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const canTriage = userRole === 'admin' || userRole === 'analyst';
+  const canTriage = canMutateAnalyst(userRole);
 
   async function loadDetail(id: string) {
     setLoading(true);
@@ -156,22 +158,29 @@ export function AlertDrawer({
                       <span className="muted">None</span>
                     )}
                   </dd>
-                  <dt>Device</dt>
+                  <dt>Device / Host</dt>
                   <dd>
-                    <button
-                      type="button"
-                      className="link-btn"
-                      onClick={() => onOpenEventInExplorer(detail.device_id)}
-                    >
-                      {detail.device_hostname} ({detail.device_id}) · {detail.device_os}
-                    </button>
+                    <div className="badge-row">
+                      <EntityLink type="host" value={detail.device_hostname || detail.device_id} />
+                      <button
+                        type="button"
+                        className="link-btn small-meta"
+                        onClick={() => onOpenEventInExplorer(detail.device_id)}
+                      >
+                        Filter logs ({detail.device_id} · {detail.device_os})
+                      </button>
+                    </div>
                   </dd>
                   <dt>User</dt>
-                  <dd className="mono">{detail.user || '—'}</dd>
+                  <dd>
+                    {detail.user ? <EntityLink type="user" value={detail.user} /> : <span className="muted">—</span>}
+                  </dd>
                   {detail.target_user ? (
                     <>
                       <dt>Target user</dt>
-                      <dd className="mono">{detail.target_user}</dd>
+                      <dd>
+                        <EntityLink type="user" value={detail.target_user} />
+                      </dd>
                     </>
                   ) : null}
                   <dt>First seen</dt>
@@ -191,6 +200,14 @@ export function AlertDrawer({
                     )
                   </dd>
                 </dl>
+              </section>
+
+              <section className="drawer-section">
+                <ExplainPanel
+                  kind="alert"
+                  targetId={detail.alert_id}
+                  attackIds={detail.attack_ids}
+                />
               </section>
 
               {detail.rule?.playbook || (detail.rule?.false_positives.length ?? 0) > 0 ? (
@@ -213,7 +230,7 @@ export function AlertDrawer({
               <section className="drawer-section">
                 <h3>Triage Actions</h3>
                 {!canTriage ? (
-                  <p className="muted">Read-only access: Auditors cannot modify alert state.</p>
+                  <p className="muted">Read-only access: your role cannot modify alert state.</p>
                 ) : (
                   <form onSubmit={handleSaveCommentOrAssign} className="stack-md">
                     {conflictMsg ? (
@@ -305,10 +322,22 @@ export function AlertDrawer({
                           <Timestamp value={ev.event_time} />
                         </div>
                         <p className="event-msg">{ev.message}</p>
-                        <div className="muted small-meta">
+                        <div className="badge-row small-meta muted">
                           <span>Why: {explainSeverity(ev)}</span>
-                          {ev.user ? <span> · user: {ev.user}</span> : null}
-                          {ev.src_ip ? <span> · src_ip: {ev.src_ip}</span> : null}
+                          <EntityLink type="host" value={ev.device.hostname || ev.device.id} />
+                          {ev.user ? <EntityLink type="user" value={ev.user} /> : null}
+                          {ev.src_ip ? <EntityLink type="ip" value={ev.src_ip} /> : null}
+                          {ev.process?.command_line ? (
+                            <EntityLink
+                              type="process"
+                              value={ev.process.command_line}
+                              label={
+                                ev.process.command_line.length > 36
+                                  ? `${ev.process.command_line.slice(0, 36)}…`
+                                  : ev.process.command_line
+                              }
+                            />
+                          ) : null}
                         </div>
                         {ev.process?.command_line ? (
                           <pre className="mono-raw">{ev.process.command_line}</pre>

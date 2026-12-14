@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../api/client';
+import { EntityLink } from '../components/EntityLink';
 import { SeverityBadge, SeverityIcon } from '../components/SeverityBadge';
 import { AlertStatusBadge, EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
 import { Timestamp } from '../components/Timestamp';
 import type { AlertRecord, AlertStatus, Severity } from '../types';
 import { SEVERITY_LABEL, SEVERITY_ORDER } from '../utils/format';
+import { useListNavigation } from '../utils/useListNavigation';
 
 export function AlertsPage({
   refreshTick,
   onOpenAlert,
   onCountsChange,
+  shortcutsEnabled = true,
 }: {
   refreshTick: number;
   onOpenAlert: (alertId: string) => void;
   onCountsChange: (openCount: number) => void;
+  shortcutsEnabled?: boolean;
 }) {
   const [severityFilter, setSeverityFilter] = useState<Severity | ''>('');
   const [statusFilter, setStatusFilter] = useState<AlertStatus | ''>('');
@@ -51,6 +55,15 @@ export function AlertsPage({
   useEffect(() => {
     loadAlerts();
   }, [loadAlerts, refreshTick]);
+
+  const { activeIndex } = useListNavigation(
+    items.length,
+    (idx) => {
+      const target = items[idx];
+      if (target) onOpenAlert(target.alert_id);
+    },
+    shortcutsEnabled,
+  );
 
   const totalAll = counts.critical + counts.high + counts.medium + counts.low;
 
@@ -149,10 +162,10 @@ export function AlertsPage({
                 </tr>
               </thead>
               <tbody>
-                {items.map((a) => (
+                {items.map((a, idx) => (
                   <tr
                     key={a.alert_id}
-                    className="clickable-row"
+                    className={`clickable-row ${idx === activeIndex ? 'row-selected' : ''}`}
                     tabIndex={0}
                     onClick={() => onOpenAlert(a.alert_id)}
                     onKeyDown={(e) => {
@@ -171,9 +184,13 @@ export function AlertsPage({
                         {a.rule_id} {a.attack_ids.join(', ')}
                       </div>
                     </td>
-                    <td>{a.device_hostname}</td>
+                    <td>
+                      <EntityLink type="host" value={a.device_hostname || a.device_id} />
+                    </td>
                     <td className="mono">{a.device_os}</td>
-                    <td className="mono">{a.user || '—'}</td>
+                    <td>
+                      {a.user ? <EntityLink type="user" value={a.user} /> : <span className="muted">—</span>}
+                    </td>
                     <td>{a.count}</td>
                     <td>
                       <Timestamp value={a.first_seen} />

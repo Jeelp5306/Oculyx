@@ -3,6 +3,7 @@ import { api, ApiError } from '../api/client';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
 import { Timestamp } from '../components/Timestamp';
 import type { AuditEntry, UserRole } from '../types';
+import { canViewAudit } from '../utils/format';
 
 export function AuditPage({
   userRole,
@@ -15,7 +16,7 @@ export function AuditPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const allowed = userRole === 'admin' || userRole === 'auditor';
+  const allowed = canViewAudit(userRole);
 
   const loadAudit = useCallback(async () => {
     if (!allowed) {

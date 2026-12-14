@@ -25,6 +25,38 @@
   --radius: 8px;
 }
 
+:root[data-theme='light'] {
+  --bg: #f8fafc;
+  --panel: #ffffff;
+  --panel-alt: #f1f5f9;
+  --border: #cbd5e1;
+  --text: #0f172a;
+  --muted: #475569;
+  --accent: #0284c7;
+  --critical: #dc2626;
+  --high: #ea580c;
+  --medium: #ca8a04;
+  --low: #2563eb;
+  --online: #16a34a;
+}
+
+:root[data-density='compact'] {
+  --sp-2: 6px;
+  --sp-3: 8px;
+  --sp-4: 10px;
+  --sp-5: 14px;
+  --sp-6: 16px;
+}
+
+:root[data-density='compact'] body {
+  font-size: 13px;
+}
+
+:root[data-density='compact'] .data-table td,
+:root[data-density='compact'] .data-table th {
+  padding: 5px 8px;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -528,7 +560,7 @@ textarea {
   font-weight: 700;
   letter-spacing: 0.03em;
   border: 1px solid currentColor;
-  background: rgba(15, 23, 42, 0.55);
+  background: var(--bg);
   white-space: nowrap;
 }
 
@@ -1107,4 +1139,194 @@ textarea {
   .filter-grid {
     grid-template-columns: 1fr;
   }
+  .incidents-split-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* US-017: Entity pills, Explain panel, Incidents split, NL/DSL search, Shortcuts */
+.entity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.3;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.entity-pill:hover {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.entity-pill-kind {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.drawer-backdrop-top {
+  z-index: 60;
+}
+
+.drawer-pivot-bar {
+  margin-bottom: var(--sp-4);
+}
+
+.break-all {
+  word-break: break-all;
+}
+
+.explain-box {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--sp-4);
+}
+
+.tag-accent {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--accent);
+}
+
+.incidents-split-grid {
+  display: grid;
+  grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+
+.incident-list-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-alt);
+  cursor: pointer;
+}
+
+.incident-list-card:hover {
+  border-color: var(--accent);
+}
+
+.incident-card-active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.incident-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.timeline-step {
+  padding: var(--sp-3);
+  border-left: 3px solid var(--accent);
+  background: var(--panel-alt);
+  border-radius: 0 6px 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.timeline-step-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.nl-search-row {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.nl-search-row input {
+  flex: 1;
+}
+
+.chip-btn {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 10px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.chip-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.dsl-filter-row {
+  display: grid;
+  grid-template-columns: 150px 110px 1fr auto;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.saved-search-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.widget-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.kpi-value {
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.row-selected td,
+.incident-list-card.row-selected {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.kbd {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--panel-alt);
+}
+
+:root[data-theme='light'] .btn-live {
+  color: #15803d;
+}
+
+:root[data-theme='light'] .stale-banner {
+  color: #854d0e;
+}
+
+:root[data-theme='light'] .form-error {
+  color: #991b1b;
 }
