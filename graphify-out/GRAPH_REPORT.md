@@ -1,17 +1,17 @@
 # Graph Report - siem dashboard  (2026-12-14)
 
 ## Corpus Check
-- 79 files · ~82,499 words
+- 82 files · ~91,606 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 4 file(s) not represented in the graph (top: (none) 2, .rules 1, .lock 1)
 
 ## Summary
-- 1398 nodes · 4077 edges · 62 communities (54 shown, 8 thin omitted)
-- Extraction: 89% EXTRACTED · 11% INFERRED · 0% AMBIGUOUS · INFERRED: 431 edges (avg confidence: 0.91)
+- 1485 nodes · 4496 edges · 70 communities (58 shown, 12 thin omitted)
+- Extraction: 88% EXTRACTED · 12% INFERRED · 0% AMBIGUOUS · INFERRED: 522 edges (avg confidence: 0.91)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `8cdb0ec2`
+- Built from commit: `9ddfa0c4`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -44,9 +44,9 @@
 - Action
 - _format_utc_iso
 - _make_event
-- InternalCA
+- test_dashboard_api.py
 - create_dashboard_app
-- intel.py
+- storage.py
 - Hybrid SIEM Dashboard (v1 MVP)
 - 4. Playbooks
 - 4. Screens
@@ -73,57 +73,65 @@
 - 03. Response and Case Management
 - 05. Threat Intel and Context
 - test_nl_search_and_layouts.py
-- .persist_ingest_batch
+- sigma.py
 - storage.py
+- test_incidents_entities_explain.py
+- require_client_cert
+- baselines.py
+- ._row_to_alert
+- .sign_csr
+- SlidingWindowRateLimiter
+- ._apply_safety_limits_and_flags
+- _ev
 
 ## God Nodes (most connected - your core abstractions)
-1. `Storage` - 195 edges
-2. `create_dashboard_router()` - 80 edges
-3. `NormalizedEvent` - 68 edges
-4. `DeviceOS` - 66 edges
-5. `Severity` - 61 edges
-6. `DetectionEngine` - 56 edges
-7. `Alert` - 53 edges
-8. `_format_utc_iso()` - 52 edges
-9. `_normalize_utc()` - 50 edges
-10. `resolve_tenant_scope()` - 48 edges
+1. `Storage` - 227 edges
+2. `create_dashboard_router()` - 104 edges
+3. `NormalizedEvent` - 87 edges
+4. `DeviceOS` - 75 edges
+5. `Severity` - 75 edges
+6. `Alert` - 59 edges
+7. `DetectionEngine` - 58 edges
+8. `_format_utc_iso()` - 58 edges
+9. `resolve_tenant_scope()` - 56 edges
+10. `_normalize_utc()` - 56 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Conventions` --references--> `QueryDSL`  [INFERRED]
-  AGENTS.md → siem/nl_search.py
-- `Conventions` --references--> `Storage`  [INFERRED]
-  AGENTS.md → siem/storage.py
 - `Conventions` --references--> `create_agent_app()`  [INFERRED]
   AGENTS.md → siem/agent_api.py
-- `Conventions` --references--> `create_agent_router()`  [INFERRED]
-  AGENTS.md → siem/agent_api.py
-- `Conventions` --references--> `resolve_tenant_scope()`  [INFERRED]
-  AGENTS.md → siem/auth.py
+- `Conventions` --references--> `DetectionEngine`  [INFERRED]
+  AGENTS.md → siem/detection.py
+- `Repository Layout` --references--> `DetectionEngine`  [INFERRED]
+  README.md → siem/detection.py
+- `Conventions` --references--> `replay_rule()`  [INFERRED]
+  AGENTS.md → siem/detection.py
+- `Conventions` --references--> `summarize_replay()`  [INFERRED]
+  AGENTS.md → siem/detection.py
 
 ## Import Cycles
 - None detected.
 
-## Communities (62 total, 8 thin omitted)
+## Communities (70 total, 12 thin omitted)
 
 ### Community 0 - "App.tsx"
 Cohesion: 0.07
 Nodes (67): api, ApiError, request(), setCsrfToken(), setUnauthorizedHandler(), App(), EMPTY_LOG_FILTERS, AlertDrawer() (+59 more)
 
 ### Community 1 - "test_opensearch_adapter_and_pipeline_worker"
-Cohesion: 0.07
-Nodes (12): _decode_search_cursor(), _encode_search_cursor(), InMemoryTopicBus, KafkaConfig, KafkaEnvelope, OpenSearchAdapter, OpenSearchConfig, PipelineResult (+4 more)
+Cohesion: 0.08
+Nodes (9): InMemoryTopicBus, OpenSearchAdapter, PipelineResult, PipelineWorker, TopicConsumer, TopicProducer, StorageUnavailableError, test_opensearch_adapter_and_pipeline_worker() (+1 more)
 
 ### Community 2 - "NormalizedEvent"
 Cohesion: 0.07
-Nodes (18): adjust_severity_for_asset(), AlertHistoryEntry, _compute_group_key(), DetectionResult, DeviceContext, escalate_crown_jewel(), evaluate_heartbeat_silence(), _match_r001() (+10 more)
+Nodes (20): adjust_severity_for_asset(), AlertHistoryEntry, _compute_group_key(), DetectionResult, DeviceContext, escalate_crown_jewel(), evaluate_heartbeat_silence(), _event_matches_exclusions() (+12 more)
 
 ### Community 3 - "frontend"
 Cohesion: 0.04
 Nodes (44): build, depends_on, environment, networks, ports, volumes, POSTGRES_DB, POSTGRES_PASSWORD_FILE (+36 more)
 
 ### Community 4 - "compute_event_id"
-Cohesion: 0.15
-Nodes (9): compute_event_id(), _truncate_utf8(), _base_event(), test_clock_skew_flagging_and_utc_normalization(), test_compute_event_id_deterministic_and_utc_canonical(), test_invalid_enum_ip_and_schema_version_rejected(), test_truncation_and_flag_on_raw_and_message(), test_truncation_on_process_command_line_and_multibyte_utf8() (+1 more)
+Cohesion: 0.20
+Nodes (9): compute_event_id(), _sample_event(), _base_event(), test_clock_skew_flagging_and_utc_normalization(), test_compute_event_id_deterministic_and_utc_canonical(), test_invalid_enum_ip_and_schema_version_rejected(), test_truncation_and_flag_on_raw_and_message(), test_truncation_on_process_command_line_and_multibyte_utf8() (+1 more)
 
 ### Community 5 - "outputs"
 Cohesion: 0.06
@@ -135,23 +143,19 @@ Nodes (32): channels, db, dummy, event_data_as_map, interval_sec, name, rate, st
 
 ### Community 7 - "Severity"
 Cohesion: 0.25
-Nodes (16): DetectionEngine, Action, Category, ProcessInfo, _make_event(), test_a01_r001_windows_audit_log_cleared(), test_a02_t08_r002_threshold_case_insensitive_and_window(), test_a03_r003_failed_logins_followed_by_success() (+8 more)
+Nodes (15): DetectionEngine, Action, Category, _make_event(), test_a01_r001_windows_audit_log_cleared(), test_a02_t08_r002_threshold_case_insensitive_and_window(), test_a03_r003_failed_logins_followed_by_success(), test_a04_r004_and_r005_account_and_privileged_group_sid_matching() (+7 more)
 
 ### Community 8 - "create_agent_router"
-Cohesion: 0.08
-Nodes (16): AgentAPIError, _handle_api_error(), _handle_validation_error(), create_agent_router(), _enforce_rate_limit(), enroll_device(), heartbeat(), renew_certificate() (+8 more)
+Cohesion: 0.15
+Nodes (12): Conventions, AgentAPIError, create_agent_router(), _enforce_rate_limit(), enroll_device(), heartbeat(), ingest_events(), renew_certificate() (+4 more)
 
 ### Community 9 - "normaliser.py"
 Cohesion: 0.30
 Nodes (12): _detect_host_mismatch(), _extract_event_time(), _lookup_userdata(), NormalisationError, _normalise_auditd(), _normalise_journald(), _normalise_windows(), _parse_timestamp() (+4 more)
 
 ### Community 10 - "DeviceOS"
-Cohesion: 0.15
-Nodes (14): create_agent_app(), StorageUnavailableError, _enroll_device(), _make_csr(), test_heartbeat_updates_last_seen_and_agent_version(), test_ingest_and_heartbeat_require_valid_non_revoked_cert(), test_ingest_validation_errors(), test_rate_limiting_returns_429_with_retry_after() (+6 more)
-
-### Community 11 - "Storage"
-Cohesion: 0.11
-Nodes (3): evaluate_silent_devices(), Storage, test_storage_seeding_ca_persistence_and_invalid_csr()
+Cohesion: 0.20
+Nodes (16): create_agent_app(), InternalCA, DeviceOS, test_s03_csr_subject_and_san_ignored_and_cert_identity_enforced(), test_t12_device_tokens_device_health_and_silent_device_alert(), _enroll_device(), _make_csr(), test_heartbeat_updates_last_seen_and_agent_version() (+8 more)
 
 ### Community 12 - "package.json"
 Cohesion: 0.10
@@ -159,75 +163,75 @@ Nodes (23): dependencies, react@^19.0.0, react-dom@^19.0.0, devDependencies, @ty
 
 ### Community 13 - "server.py"
 Cohesion: 0.10
-Nodes (8): create_user(), create_agent_server_app(), create_app(), _LazyASGIApp, main(), _serve_dual(), test_cookie_secure_env_override_for_local_http(), test_server_serves_static_frontend_without_shadowing_v1()
+Nodes (8): OpenSearchConfig, create_agent_server_app(), create_app(), _LazyASGIApp, main(), _serve_dual(), test_cookie_secure_env_override_for_local_http(), test_server_serves_static_frontend_without_shadowing_v1()
 
 ### Community 14 - "test_auth.py"
-Cohesion: 0.24
-Nodes (9): hash_token(), _login_with_mfa(), _setup_app(), test_account_lockout_after_5_failed_logins_and_mfa_expiry(), test_cookie_flags_hashed_storage_and_logout(), test_session_idle_30m_and_max_8h_expiration(), test_surface_separation_between_dashboard_and_agent_apps(), test_t13_mfa_required_and_rbac_matrix() (+1 more)
+Cohesion: 0.29
+Nodes (8): _login_with_mfa(), _setup_app(), test_account_lockout_after_5_failed_logins_and_mfa_expiry(), test_cookie_flags_hashed_storage_and_logout(), test_session_idle_30m_and_max_8h_expiration(), test_surface_separation_between_dashboard_and_agent_apps(), test_t13_mfa_required_and_rbac_matrix(), test_t14_append_only_audit_trail_and_no_secret_leakage()
 
 ### Community 15 - "create_dashboard_router"
 Cohesion: 0.08
-Nodes (46): DashboardAPIError, resolve_tenant_scope(), create_dashboard_router(), configure_intel_connector(), create_asset(), create_device_token(), create_ioc(), create_rule() (+38 more)
+Nodes (51): DashboardAPIError, resolve_tenant_scope(), create_dashboard_router(), add_rule_exclusion(), bulk_enable_sigma(), configure_intel_connector(), create_asset(), create_device_token() (+43 more)
 
 ### Community 16 - "auth.py"
-Cohesion: 0.09
-Nodes (19): Conventions, _check_lockout(), _cookie_secure(), create_auth_router(), login(), logout(), _rate_limit(), verify_mfa() (+11 more)
+Cohesion: 0.12
+Nodes (11): ensure_user(), hash_password(), LoginRequest, MFARequest, require_csrf(), require_roles(), _enforce_role(), require_session() (+3 more)
 
 ### Community 17 - "nl_search.py"
-Cohesion: 0.10
-Nodes (13): GeoResolver, _add_filter(), _coerce_bool(), execute_dsl_search(), _extract_time_range(), _format_dsl_val(), _match_geo_filter(), NLTranslationError (+5 more)
+Cohesion: 0.09
+Nodes (16): dsl_search_endpoint(), nl_search_endpoint(), GeoResolver, _add_filter(), _coerce_bool(), execute_dsl_search(), _extract_time_range(), _format_dsl_val() (+8 more)
 
 ### Community 18 - "_compile_condition"
-Cohesion: 0.23
-Nodes (16): _compile_condition(), consume(), parse_and(), parse_not(), parse_or(), parse_predicate(), _cmp(), _contains() (+8 more)
+Cohesion: 0.21
+Nodes (18): _compile_condition(), consume(), parse_and(), parse_not(), parse_or(), parse_predicate(), _cmp(), _contains() (+10 more)
 
 ### Community 19 - "test_tenants_assets_intel.py"
 Cohesion: 0.18
-Nodes (13): UserRole, IntelMatcher, TTLCache, _enroll_device(), _login(), _make_csr(), _mk_user(), _setup_clients() (+5 more)
+Nodes (12): IntelMatcher, TTLCache, _enroll_device(), _login(), _make_csr(), _mk_user(), _setup_clients(), test_f44_sqlite_migration_adds_tenant_id_to_legacy_db() (+4 more)
 
 ### Community 20 - "dashboard_api.py"
-Cohesion: 0.18
-Nodes (18): AlertUpdateRequest, AssetCreateRequest, AssetUpdateRequest, ConnectorUpdateRequest, DeviceTokenRequest, DSLSearchRequest, IncidentMergeRequest, IncidentSplitRequest (+10 more)
+Cohesion: 0.14
+Nodes (23): AlertUpdateRequest, AssetCreateRequest, AssetUpdateRequest, BaselineEvaluateRequest, BaselineExpectedRequest, ConnectorUpdateRequest, DeviceTokenRequest, DSLSearchRequest (+15 more)
 
 ### Community 21 - "compilerOptions"
 Cohesion: 0.11
 Nodes (17): compilerOptions, allowImportingTsExtensions, isolatedModules, jsx, lib, module, moduleResolution, noEmit (+9 more)
 
-### Community 22 - "Any"
-Cohesion: 0.11
-Nodes (3): _escape_like(), _sanitize_details(), _sanitize_value()
-
 ### Community 23 - "IntelMatcher"
-Cohesion: 0.11
-Nodes (7): get_threat_map(), AbuseIPDBConnector, AlienVaultOTXConnector, build_threat_map(), IntelConnector, MISPConnector, VirusTotalConnector
+Cohesion: 0.07
+Nodes (14): list_intel_connectors(), AbuseIPDBConnector, AlienVaultOTXConnector, build_threat_map(), decrypt_api_key(), encrypt_api_key(), _get_fernet(), IntelConnector (+6 more)
 
 ### Community 24 - "Alert"
-Cohesion: 0.06
-Nodes (43): Alert, _call_local_llm(), explain_alert(), explain_incident(), _parse_llm_json(), _redact_event_preview(), redact_payload(), redact_text() (+35 more)
+Cohesion: 0.07
+Nodes (31): Alert, _call_local_llm(), explain_alert(), explain_incident(), _parse_llm_json(), _redact_event_preview(), redact_payload(), redact_text() (+23 more)
 
 ### Community 25 - "Action"
-Cohesion: 0.14
-Nodes (16): ingest_events(), DeadLetterRecord, normalize_batch(), normalize_record(), DeviceInfo, Severity, _sample_event(), test_auditd_normalisation() (+8 more)
+Cohesion: 0.18
+Nodes (13): DeadLetterRecord, normalize_batch(), normalize_record(), Severity, test_auditd_normalisation(), test_device_identity_never_trusted_from_payload_and_flags_mismatch(), test_journald_prevents_program_spoofing_from_message_text(), test_journald_sshd_and_sshd_session_variants() (+5 more)
+
+### Community 26 - "_format_utc_iso"
+Cohesion: 0.12
+Nodes (4): _format_utc_iso(), compute_device_status(), _sort_ts(), _utc_now()
 
 ### Community 27 - "_make_event"
 Cohesion: 0.47
-Nodes (9): DeviceOS, _login(), _make_event(), _setup_env(), test_t09_alert_grouping_workflow_optimistic_locking_and_detail(), test_t10_stats_match_stored_events_and_alerts(), test_t11_and_s02_event_search_filters_cursor_pagination_and_plain_text_q(), test_t12_device_tokens_device_health_and_silent_device_alert() (+1 more)
+Nodes (7): _login(), _make_event(), _setup_env(), test_t09_alert_grouping_workflow_optimistic_locking_and_detail(), test_t10_stats_match_stored_events_and_alerts(), test_t11_and_s02_event_search_filters_cursor_pagination_and_plain_text_q(), test_t16_custom_rules_crud_replay_and_audit()
 
-### Community 28 - "InternalCA"
-Cohesion: 0.08
-Nodes (13): require_client_cert(), CertificateError, CertificateVerificationError, InternalCA, InvalidCSRError, IssuedCertificate, _parse_client_cert(), _signing_hash() (+5 more)
+### Community 28 - "test_dashboard_api.py"
+Cohesion: 0.15
+Nodes (3): CertificateError, CertificateVerificationError, InvalidCSRError
 
 ### Community 29 - "create_dashboard_app"
-Cohesion: 0.39
-Nodes (5): error_payload(), request_id(), create_dashboard_app(), _handle_api_error(), _handle_validation_error()
+Cohesion: 0.19
+Nodes (13): create_user(), error_payload(), request_id(), UserRole, create_dashboard_app(), _handle_api_error(), _handle_validation_error(), _ev() (+5 more)
 
-### Community 30 - "intel.py"
-Cohesion: 0.12
-Nodes (8): list_intel_connectors(), decrypt_api_key(), encrypt_api_key(), _get_fernet(), parse_assets_csv(), parse_iocs_csv(), parse_stix_bundle(), redact_connector()
+### Community 30 - "storage.py"
+Cohesion: 0.15
+Nodes (7): _decode_search_cursor(), _encode_search_cursor(), KafkaConfig, KafkaEnvelope, DeviceType, _decode_event_cursor(), _encode_event_cursor()
 
 ### Community 31 - "Hybrid SIEM Dashboard (v1 MVP)"
-Cohesion: 0.29
-Nodes (6): Agent Setup, Docker Compose Stack, Hybrid SIEM Dashboard (v1 MVP), Local Setup & Run, Repository Layout, Test & Verification Commands
+Cohesion: 0.33
+Nodes (5): Agent Setup, Docker Compose Stack, Hybrid SIEM Dashboard (v1 MVP), Local Setup & Run, Test & Verification Commands
 
 ### Community 32 - "4. Playbooks"
 Cohesion: 0.11
@@ -240,6 +244,10 @@ Nodes (15): 1. Principles, 2. Design tokens (dark theme default), 3. Navigation,
 ### Community 38 - "3. Rules"
 Cohesion: 0.12
 Nodes (15): 1. Rule standard, 2. Common behaviour, 3. Rules, 4. Suppression, 5. Next rules to consider, 6. Rule template, Detection Rules, R001 Windows audit log cleared (+7 more)
+
+### Community 39 - "_normalize_utc"
+Cohesion: 0.09
+Nodes (12): _check_lockout(), _cookie_secure(), create_auth_router(), login(), logout(), _rate_limit(), verify_mfa(), _normalize_utc() (+4 more)
 
 ### Community 40 - "Agent Setup Guide"
 Cohesion: 0.15
@@ -270,12 +278,12 @@ Cohesion: 0.17
 Nodes (11): Delivery Phases, Later, Phase 0: Setup (1 week), Phase 1: One log, end to end (2 weeks), Phase 2: Secure enrolment and Windows (2 weeks), Phase 3: Severity and detection (2 weeks), Phase 4: Dashboard and access control (3 weeks), Phase 5: Hardening and MVP release (2 weeks) (+3 more)
 
 ### Community 47 - "_setup_dual_stack"
-Cohesion: 0.23
-Nodes (12): _decode_event_cursor(), _encode_event_cursor(), _b64_cert(), _dash_login(), _gzip_json(), _make_rsa_csr(), _mint_and_enroll(), _setup_dual_stack() (+4 more)
+Cohesion: 0.29
+Nodes (10): _b64_cert(), _dash_login(), _gzip_json(), _make_rsa_csr(), _mint_and_enroll(), _setup_dual_stack(), test_e2e_attack_scenarios_a01_through_a07(), send() (+2 more)
 
 ### Community 48 - "Rule"
-Cohesion: 0.27
-Nodes (3): builtin_rules(), Rule, test_builtin_rules_have_expected_attack_v19_mappings()
+Cohesion: 0.24
+Nodes (4): Repository Layout, builtin_rules(), Rule, test_builtin_rules_have_expected_attack_v19_mappings()
 
 ### Community 49 - "Hybrid SIEM Dashboard — Agent Instructions"
 Cohesion: 0.25
@@ -314,32 +322,48 @@ Cohesion: 0.40
 Nodes (4): 05. Threat Intel and Context, F5.1 Threat intel feeds (P1), F5.2 Live attack map + threat feed (P3), F5.3 Asset inventory and criticality (P1)
 
 ### Community 58 - "test_nl_search_and_layouts.py"
-Cohesion: 0.21
-Nodes (7): _ev(), _login(), _mk_user(), _seed_events(), test_dsl_validation_injection_rejection_and_llm(), test_nl_search_24_phrases_accuracy(), test_tenant_isolation_saved_searches_and_layouts()
+Cohesion: 0.15
+Nodes (6): _login(), _mk_user(), _seed_events(), test_dsl_validation_injection_rejection_and_llm(), test_nl_search_24_phrases_accuracy(), test_tenant_isolation_saved_searches_and_layouts()
+
+### Community 59 - "sigma.py"
+Cohesion: 0.11
+Nodes (27): import_sigma_rules(), RuleStatus, build_mitre_coverage(), bulk_enable_sigma_rules(), _compile_field_expr(), _compile_field_value(), _compile_selection_block(), _compile_sigma_condition() (+19 more)
 
 ### Community 60 - "storage.py"
 Cohesion: 0.22
-Nodes (5): AlertConflictError, AlertStatus, AlertValidationError, DeviceType, RuleStatus
+Nodes (3): AlertConflictError, AlertStatus, AlertValidationError
+
+### Community 62 - "test_incidents_entities_explain.py"
+Cohesion: 0.20
+Nodes (14): DeviceInfo, ProcessInfo, _enroll_device(), _ingest_gzip(), _login(), _make_csr(), _mk_user(), _setup() (+6 more)
+
+### Community 63 - "require_client_cert"
+Cohesion: 0.16
+Nodes (9): _handle_api_error(), _handle_validation_error(), _error_payload(), extract_client_cert(), _request_id(), require_client_cert(), _parse_client_cert(), VerifiedClientCert (+1 more)
+
+### Community 64 - "baselines.py"
+Cohesion: 0.23
+Nodes (9): _build_anomaly_alert(), _compute_volume_stats(), _enrich_baseline(), evaluate_baselines(), _extract_proc_name(), list_enriched_baselines(), mark_baseline_expected(), _parse_hour_value() (+1 more)
 
 ## Knowledge Gaps
 - **1 isolated node(s):** `hybrid-siem`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 549 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **8 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 568 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **12 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Storage` connect `Storage` to `test_opensearch_adapter_and_pipeline_worker`, `NormalizedEvent`, `create_agent_router`, `DeviceOS`, `server.py`, `test_auth.py`, `create_dashboard_router`, `auth.py`, `nl_search.py`, `test_tenants_assets_intel.py`, `dashboard_api.py`, `Any`, `IntelMatcher`, `Alert`, `Action`, `_format_utc_iso`, `_make_event`, `InternalCA`, `create_dashboard_app`, `intel.py`, `_normalize_utc`, `_setup_dual_stack`, `test_nl_search_and_layouts.py`, `.persist_ingest_batch`, `storage.py`, `.create_enrolment_token`?**
-  _High betweenness centrality (0.143) - this node is a cross-community bridge._
-- **Are the 35 inferred relationships involving `Storage` (e.g. with `Conventions` and `PipelineWorker`) actually correct?**
-  _`Storage` has 35 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `Storage` connect `Storage` to `test_opensearch_adapter_and_pipeline_worker`, `NormalizedEvent`, `create_agent_router`, `DeviceOS`, `server.py`, `test_auth.py`, `create_dashboard_router`, `auth.py`, `nl_search.py`, `test_tenants_assets_intel.py`, `dashboard_api.py`, `Any`, `IntelMatcher`, `Alert`, `Action`, `_format_utc_iso`, `_make_event`, `test_dashboard_api.py`, `create_dashboard_app`, `storage.py`, `_normalize_utc`, `_setup_dual_stack`, `Rule`, `test_nl_search_and_layouts.py`, `sigma.py`, `storage.py`, `._row_to_device`, `test_incidents_entities_explain.py`, `require_client_cert`, `baselines.py`, `._row_to_alert`?**
+  _High betweenness centrality (0.158) - this node is a cross-community bridge._
+- **Are the 54 inferred relationships involving `Storage` (e.g. with `Conventions` and `PipelineWorker`) actually correct?**
+  _`Storage` has 54 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `hybrid-siem` to the rest of the system?**
   _1 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `App.tsx` be split into smaller, more focused modules?**
   _Cohesion score 0.06761807679238872 - nodes in this community are weakly interconnected._
-- **Why does `NormalizedEvent` connect `NormalizedEvent` to `test_opensearch_adapter_and_pipeline_worker`, `compute_event_id`, `Severity`, `_normalize_utc`, `normaliser.py`, `_setup_dual_stack`, `nl_search.py`, `_compile_condition`, `test_tenants_assets_intel.py`, `dashboard_api.py`, `Alert`, `Action`, `test_nl_search_and_layouts.py`, `_make_event`, `storage.py`, `intel.py`?**
-  _High betweenness centrality (0.036) - this node is a cross-community bridge._
-- **Are the 5 inferred relationships involving `create_dashboard_router()` (e.g. with `_bind_runtime()` and `IncidentOperationError`) actually correct?**
-  _`create_dashboard_router()` has 5 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `NormalizedEvent` connect `NormalizedEvent` to `test_opensearch_adapter_and_pipeline_worker`, `compute_event_id`, `Severity`, `normaliser.py`, `DeviceOS`, `Storage`, `create_dashboard_router`, `nl_search.py`, `_compile_condition`, `test_tenants_assets_intel.py`, `dashboard_api.py`, `IntelMatcher`, `Alert`, `Action`, `_format_utc_iso`, `_make_event`, `test_dashboard_api.py`, `create_dashboard_app`, `storage.py`, `_normalize_utc`, `_setup_dual_stack`, `test_nl_search_and_layouts.py`, `test_incidents_entities_explain.py`, `baselines.py`, `._apply_safety_limits_and_flags`, `_ev`?**
+  _High betweenness centrality (0.053) - this node is a cross-community bridge._
+- **Are the 10 inferred relationships involving `create_dashboard_router()` (e.g. with `UserRole` and `_bind_runtime()`) actually correct?**
+  _`create_dashboard_router()` has 10 INFERRED edges - model-reasoned connections that need verification._
 - **Should `test_opensearch_adapter_and_pipeline_worker` be split into smaller, more focused modules?**
-  _Cohesion score 0.06821480406386067 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.08292682926829269 - nodes in this community are weakly interconnected._

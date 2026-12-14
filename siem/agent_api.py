@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from siem.baselines import evaluate_baselines
 from siem.ca import (
     CertificateVerificationError,
     InternalCA,
@@ -478,6 +479,15 @@ def create_agent_router(
                         storage,
                         list(alerts_by_id.values()),
                         events=events,
+                        now=now,
+                    )
+                if dedup_events:
+                    evaluate_baselines(
+                        storage,
+                        dedup_events,
+                        tenant_id=tenant_id,
+                        device_contexts={device_info.id: device_ctx},
+                        persist_alerts=True,
                         now=now,
                     )
                 if opensearch is not None and events:

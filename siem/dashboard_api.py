@@ -27,6 +27,11 @@ from siem.auth import (
     require_session,
     resolve_tenant_scope,
 )
+from siem.baselines import (
+    evaluate_baselines,
+    list_enriched_baselines,
+    mark_baseline_expected,
+)
 from siem.detection import (
     HEARTBEAT_THRESHOLDS,
     Alert,
@@ -40,6 +45,7 @@ from siem.detection import (
     RuleConditionError,
     RuleStatus,
     replay_rule,
+    summarize_replay,
 )
 from siem.explainer import explain_alert, explain_incident
 from siem.incidents import (
@@ -69,6 +75,12 @@ from siem.nl_search import (
     translate_nl_search,
 )
 from siem.schema import DeviceOS, NormalizedEvent, Severity, _normalize_utc
+from siem.sigma import (
+    build_mitre_coverage,
+    bulk_enable_sigma_rules,
+    import_sigma_yaml_text,
+    import_sigma_zip_bytes,
+)
 from siem.storage import Storage, compute_device_status
 
 
@@ -148,6 +160,46 @@ class RuleTestRequest(BaseModel):
     rule: dict[str, Any] | None = None
     events: list[dict[str, Any]] = Field(min_length=1)
     is_crown_jewel: bool = False
+
+
+class SigmaBulkEnableRequest(BaseModel):
+    logsource: dict[str, str] | None = None
+    tag: str | None = None
+    status: RuleStatus = RuleStatus.ACTIVE
+
+
+class RuleReplayRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    rule_id: str | None = None
+    rule: dict[str, Any] | None = None
+    days: int = Field(default=7, ge=1, le=365)
+    time_from: str | None = Field(default=None, alias="from")
+    time_to: str | None = Field(default=None, alias="to")
+    sample_limit: int = Field(default=20, ge=1, le=100)
+
+
+class RuleExclusionRequest(BaseModel):
+    field: str = Field(min_length=1, max_length=64)
+    value: str = Field(min_length=1, max_length=512)
+    op: str = Field(default="equals", pattern=r"^(equals|contains|startswith|endswith)$")
+
+
+class BaselineEvaluateRequest(BaseModel):
+    events: list[dict[str, Any]] | None = None
+    days: int = Field(default=30, ge=1, le=365)
+    learning_days: int = Field(default=14, ge=1, le=90)
+    sensitivity: float = Field(default=1.0, ge=0.2, le=5.0)
+    tz_offset_minutes: int = Field(default=330, ge=-720, le=840)
+    tz_label: str = Field(default="IST", min_length=1, max_length=16)
+
+
+class BaselineExpectedRequest(BaseModel):
+    entity_type: str = Field(min_length=1, max_length=32)
+    entity_id: str = Field(min_length=1, max_length=255)
+    metric: str = Field(min_length=1, max_length=64)
+    value: Any
+    window: str = Field(default="30d", min_length=1, max_length=16)
+    learning_days: int = Field(default=14, ge=1, le=90)
 
 
 class TenantCreateRequest(BaseModel):
@@ -619,6 +671,376 @@ def create_dashboard_router(
             now=now,
         )
         return rule.model_dump(mode="json")
+
+    @router.post("/rules/sigma/import", tags=["rules", "sigma"])
+    async def import_sigma_rules(
+        request: Request,
+        status_param: RuleStatus = Query(default=RuleStatus.ACTIVE, alias="status"),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        import json
+
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        ctype = request.headers.get("content-type", "").lower()
+        target_status = status_param
+
+        if "multipart/form-data" in ctype:
+            form = await request.form()
+            if form.get("status"):
+                try:
+                    target_status = RuleStatus(str(form["status"]).strip().lower())
+                except ValueError as exc:
+                    raise DashboardAPIError(
+                        status.HTTP_400_BAD_REQUEST, "invalid_request", f"Invalid rule status: {form['status']}"
+                    ) from exc
+            upload = form.get("file")
+            if upload is not None and hasattr(upload, "read"):
+                raw_bytes = await upload.read()
+                fname = str(getattr(upload, "filename", "") or "upload.yml")
+                if fname.lower().endswith(".zip") or raw_bytes.startswith(b"PK\x03\x04"):
+                    try:
+                        res = import_sigma_zip_bytes(
+                            raw_bytes, storage, tenant_id=target_tid, default_status=target_status, now=now
+                        )
+                    except ValueError as exc:
+                        raise DashboardAPIError(status.HTTP_400_BAD_REQUEST, "invalid_sigma_zip", str(exc)) from exc
+                else:
+                    res = import_sigma_yaml_text(
+                        raw_bytes.decode("utf-8", errors="replace"),
+                        storage,
+                        tenant_id=target_tid,
+                        default_status=target_status,
+                        source_name=fname,
+                        now=now,
+                    )
+            else:
+                yaml_str = str(form.get("yaml") or "")
+                if not yaml_str.strip():
+                    raise DashboardAPIError(status.HTTP_400_BAD_REQUEST, "invalid_request", "Missing Sigma YAML or ZIP file.")
+                res = import_sigma_yaml_text(
+                    yaml_str, storage, tenant_id=target_tid, default_status=target_status, now=now
+                )
+        else:
+            raw_bytes = await request.body()
+            if not raw_bytes:
+                raise DashboardAPIError(status.HTTP_400_BAD_REQUEST, "invalid_request", "Empty Sigma import payload.")
+            if "application/zip" in ctype or raw_bytes.startswith(b"PK\x03\x04"):
+                try:
+                    res = import_sigma_zip_bytes(
+                        raw_bytes, storage, tenant_id=target_tid, default_status=target_status, now=now
+                    )
+                except ValueError as exc:
+                    raise DashboardAPIError(status.HTTP_400_BAD_REQUEST, "invalid_sigma_zip", str(exc)) from exc
+            else:
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+                if "application/json" in ctype or raw_text.lstrip().startswith("{"):
+                    try:
+                        payload = json.loads(raw_text)
+                    except Exception as exc:
+                        raise DashboardAPIError(
+                            status.HTTP_400_BAD_REQUEST, "invalid_request", "Invalid JSON payload."
+                        ) from exc
+                    if payload.get("status"):
+                        try:
+                            target_status = RuleStatus(str(payload["status"]).strip().lower())
+                        except ValueError as exc:
+                            raise DashboardAPIError(
+                                status.HTTP_400_BAD_REQUEST, "invalid_request", f"Invalid rule status: {payload['status']}"
+                            ) from exc
+                    yaml_str = str(payload.get("yaml") or payload.get("yaml_text") or "")
+                else:
+                    yaml_str = raw_text
+                if not yaml_str.strip():
+                    raise DashboardAPIError(status.HTTP_400_BAD_REQUEST, "invalid_request", "Sigma YAML cannot be empty.")
+                res = import_sigma_yaml_text(
+                    yaml_str, storage, tenant_id=target_tid, default_status=target_status, now=now
+                )
+
+        storage.append_audit_log(
+            actor=session["username"],
+            action="rule.sigma_import",
+            target=target_tid,
+            details={"imported": res["imported_count"], "unsupported": res["unsupported_count"]},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return res
+
+    @router.post("/rules/sigma/bulk-enable", tags=["rules", "sigma"])
+    def bulk_enable_sigma(
+        body: SigmaBulkEnableRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        res = bulk_enable_sigma_rules(
+            storage,
+            tenant_id=target_tid,
+            logsource=body.logsource,
+            tag=body.tag,
+            target_status=body.status,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="rule.sigma_bulk_enable",
+            target=target_tid,
+            details={"updated_count": res["updated_count"], "status": res["status"]},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return res
+
+    @router.post("/rules/replay", tags=["rules"])
+    def replay_historical_rule(
+        body: RuleReplayRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        if body.rule_id is not None:
+            rule_obj = storage.get_rule(body.rule_id, tenant_id=scope_tid)
+            if rule_obj is None:
+                raise DashboardAPIError(
+                    status.HTTP_404_NOT_FOUND,
+                    "rule_not_found",
+                    f"Rule '{body.rule_id}' was not found.",
+                )
+        elif body.rule is not None:
+            rule_payload = {"id": "REPLAY-DRAFT", **body.rule, "builtin": False}
+            try:
+                rule_obj = Rule.model_validate(rule_payload)
+            except (ValidationError, RuleConditionError, re.error, ValueError) as exc:
+                raise DashboardAPIError(
+                    status.HTTP_400_BAD_REQUEST, "invalid_rule", str(exc)
+                ) from exc
+        else:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_request",
+                "Either 'rule_id' or 'rule' must be provided.",
+            )
+
+        now = get_now()
+        end_dt = _parse_utc_param(body.time_to, "to") if body.time_to else now
+        start_dt = (
+            _parse_utc_param(body.time_from, "from")
+            if body.time_from
+            else (end_dt - timedelta(days=body.days))
+        )
+        if start_dt > end_dt:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_request", "'from' must be <= 'to'."
+            )
+
+        events = storage.list_events_in_range(tenant_id=scope_tid, time_from=start_dt, time_to=end_dt)
+        devices = storage.list_devices(tenant_id=scope_tid)
+        dev_ctxs = {
+            d["id"]: DeviceContext(
+                id=d["id"],
+                tenant_id=str(d.get("tenant_id") or "default"),
+                hostname=d["hostname"],
+                os=DeviceOS(d["os"]),
+                device_type=DeviceType(d.get("device_type", "server")),
+                is_crown_jewel=bool(d.get("is_crown_jewel", False)),
+            )
+            for d in devices
+        }
+        summary = summarize_replay(
+            rule_obj,
+            events,
+            time_from=start_dt,
+            time_to=end_dt,
+            device_contexts=dev_ctxs,
+            sample_limit=body.sample_limit,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="rule.replay",
+            target=rule_obj.id,
+            details={"events_scanned": summary["events_scanned"], "hit_count": summary["hit_count"]},
+            tenant_id=scope_tid or "default",
+            now=now,
+        )
+        return summary
+
+    @router.post("/rules/{rule_id}/exclusions", tags=["rules"])
+    def add_rule_exclusion(
+        rule_id: str,
+        body: RuleExclusionRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        existing = storage.get_rule(rule_id, tenant_id=scope_tid)
+        if existing is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND,
+                "rule_not_found",
+                f"Rule '{rule_id}' was not found.",
+            )
+        if session["role"] not in MSSP_ROLES and scope_tid is not None and existing.tenant_id != scope_tid:
+            raise DashboardAPIError(
+                status.HTTP_403_FORBIDDEN,
+                "forbidden",
+                "Cannot modify cross-tenant rule exclusions.",
+            )
+        entry = {"field": body.field.strip(), "value": body.value, "op": body.op}
+        exclusions = list(existing.exclusions)
+        if entry not in exclusions:
+            exclusions.append(entry)
+        updated = existing.model_copy(
+            update={"exclusions": exclusions, "version": existing.version + 1}
+        )
+        now = get_now()
+        storage.upsert_rule(updated, now=now)
+        storage.append_audit_log(
+            actor=session["username"],
+            action="rule.add_exclusion",
+            target=rule_id,
+            details={"field": entry["field"], "value": entry["value"], "op": entry["op"]},
+            tenant_id=updated.tenant_id,
+            now=now,
+        )
+        return updated.model_dump(mode="json")
+
+    @router.get("/mitre/coverage", tags=["rules", "mitre"])
+    def get_mitre_coverage(
+        sources: str | None = None,
+        recent_hours: int = Query(default=24, ge=1, le=720),
+        format: str = Query(default="json"),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        if format.lower() != "json":
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST, "invalid_request", "Only format=json is supported."
+            )
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        src_list = [s.strip() for s in sources.split(",") if s.strip()] if sources else None
+        return build_mitre_coverage(
+            storage,
+            tenant_id=scope_tid,
+            sources=src_list,
+            recent_hours=recent_hours,
+            now=get_now(),
+        )
+
+    @router.get("/baselines", tags=["baselines"])
+    def list_baselines_endpoint(
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        metric: str | None = None,
+        learning_days: int = Query(default=14, ge=1, le=90),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_session),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        items = list_enriched_baselines(
+            storage,
+            tenant_id=scope_tid,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            metric=metric,
+            learning_days=learning_days,
+        )
+        return {"items": items, "learning_days": learning_days}
+
+    @router.post("/baselines/evaluate", tags=["baselines"])
+    def evaluate_baselines_endpoint(
+        body: BaselineEvaluateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        if body.events is not None:
+            try:
+                events = [NormalizedEvent.model_validate(ev) for ev in body.events]
+            except ValidationError as exc:
+                raise DashboardAPIError(
+                    status.HTTP_400_BAD_REQUEST, "invalid_request", str(exc)
+                ) from exc
+        else:
+            events = storage.list_events_in_range(
+                tenant_id=target_tid,
+                time_from=now - timedelta(days=body.days),
+                time_to=now,
+            )
+        devices = storage.list_devices(tenant_id=target_tid)
+        dev_ctxs = {
+            d["id"]: DeviceContext(
+                id=d["id"],
+                tenant_id=str(d.get("tenant_id") or "default"),
+                hostname=d["hostname"],
+                os=DeviceOS(d["os"]),
+                device_type=DeviceType(d.get("device_type", "server")),
+                is_crown_jewel=bool(d.get("is_crown_jewel", False)),
+            )
+            for d in devices
+        }
+        res = evaluate_baselines(
+            storage,
+            events,
+            tenant_id=target_tid,
+            learning_days=body.learning_days,
+            sensitivity=body.sensitivity,
+            tz_offset_minutes=body.tz_offset_minutes,
+            tz_label=body.tz_label,
+            device_contexts=dev_ctxs,
+            persist_alerts=True,
+            now=now,
+        )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="baseline.evaluate",
+            target=target_tid,
+            details={"evaluated_events": res["evaluated_events"], "anomaly_count": res["anomaly_count"]},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return res
+
+    @router.post("/baselines/expected", tags=["baselines"])
+    def mark_baseline_expected_endpoint(
+        body: BaselineExpectedRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ANALYST_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
+        now = get_now()
+        try:
+            updated = mark_baseline_expected(
+                storage,
+                tenant_id=target_tid,
+                entity_type=body.entity_type,
+                entity_id=body.entity_id,
+                metric=body.metric,
+                value=body.value,
+                window=body.window,
+                learning_days=body.learning_days,
+                now=now,
+            )
+        except ValueError as exc:
+            raise DashboardAPIError(status.HTTP_400_BAD_REQUEST, "invalid_request", str(exc)) from exc
+        storage.append_audit_log(
+            actor=session["username"],
+            action="baseline.mark_expected",
+            target=f"{updated['entity_type']}:{updated['entity_id']}",
+            details={"metric": updated["metric"], "value": str(body.value)},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return updated
 
     @router.patch("/rules/{rule_id}", tags=["rules"])
     def update_rule(

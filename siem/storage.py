@@ -414,6 +414,21 @@ CREATE TABLE IF NOT EXISTS nl_search_failures (
     reason TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS baselines (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    window TEXT NOT NULL,
+    stats_json TEXT NOT NULL,
+    sample_days INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    UNIQUE(tenant_id, entity_type, entity_id, metric, window)
+);
+
+CREATE INDEX IF NOT EXISTS idx_baselines_lookup ON baselines(tenant_id, entity_type, entity_id);
 """
 
 
@@ -1045,6 +1060,75 @@ class Storage:
                 tuple(params),
             ).fetchall()
         return [NormalizedEvent.model_validate_json(r["event_json"]) for r in rows]
+
+    def list_events_in_range(
+        self,
+        *,
+        time_from: datetime,
+        time_to: datetime,
+        tenant_id: str | None = None,
+        limit: int = 20000,
+    ) -> list[NormalizedEvent]:
+        clauses = ["event_time_sort >= ?", "event_time_sort <= ?"]
+        params: list[Any] = [_sort_ts(time_from), _sort_ts(time_to)]
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT event_json FROM events WHERE {' AND '.join(clauses)} ORDER BY event_time_sort ASC, event_id ASC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [NormalizedEvent.model_validate_json(r["event_json"]) for r in rows]
+
+    def list_available_data_sources(self, *, tenant_id: str | None = None) -> list[str]:
+        sources: set[str] = set()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            ev_rows = self._conn.execute(
+                f"SELECT DISTINCT os, source FROM events {where_sql}", tuple(params)
+            ).fetchall()
+            dev_rows = self._conn.execute(
+                f"SELECT DISTINCT os, last_seen FROM devices {where_sql}", tuple(params)
+            ).fetchall()
+        for r in ev_rows:
+            os_name = str(r["os"] or "").lower()
+            src = str(r["source"] or "").lower()
+            if os_name == "windows" or "sysmon" in src or src in {"security", "system", "microsoft-windows-security-auditing"}:
+                sources.add("windows.eventlog")
+            elif src == "auditd":
+                sources.add("linux.auditd")
+            elif os_name == "linux":
+                sources.add("linux.journald")
+        for r in dev_rows:
+            if r["last_seen"]:
+                sources.add("heartbeat")
+            if str(r["os"] or "").lower() == "windows":
+                sources.add("windows.eventlog")
+            elif str(r["os"] or "").lower() == "linux":
+                sources.add("linux.journald")
+        return sorted(sources)
+
+    def count_recent_alerts_by_rule(
+        self, *, tenant_id: str | None = None, since: datetime
+    ) -> dict[str, int]:
+        clauses = ["last_seen >= ?"]
+        params: list[Any] = [_format_utc_iso(since)]
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT rule_id, COALESCE(SUM(count), 0) AS hits FROM alerts WHERE {' AND '.join(clauses)} GROUP BY rule_id",
+                tuple(params),
+            ).fetchall()
+        return {str(r["rule_id"]): int(r["hits"]) for r in rows}
 
     def query_events(
         self,
@@ -3294,3 +3378,108 @@ class Storage:
             saved = self._conn.execute("SELECT * FROM dashboard_layouts WHERE id = ?", (lid,)).fetchone()
         assert saved is not None
         return self._row_to_layout(saved)
+
+    # --- Entity Baselines ---
+
+    @staticmethod
+    def _row_to_baseline(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "entity_type": str(row["entity_type"]),
+            "entity_id": str(row["entity_id"]),
+            "metric": str(row["metric"]),
+            "window": str(row["window"]),
+            "stats": json.loads(row["stats_json"]),
+            "sample_days": int(row["sample_days"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def get_baseline(
+        self,
+        *,
+        tenant_id: str,
+        entity_type: str,
+        entity_id: str,
+        metric: str,
+        window: str = "30d",
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT * FROM baselines
+                WHERE tenant_id = ? AND entity_type = ? AND entity_id = ? AND metric = ? AND window = ?
+                """,
+                (tenant_id, entity_type, entity_id, metric, window),
+            ).fetchone()
+        return self._row_to_baseline(row) if row is not None else None
+
+    def upsert_baseline(
+        self,
+        *,
+        tenant_id: str,
+        entity_type: str,
+        entity_id: str,
+        metric: str,
+        window: str = "30d",
+        stats: dict[str, Any],
+        sample_days: int,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        ts_iso = _format_utc_iso(_utc_now(now))
+        bid = f"bsl-{uuid4().hex[:12]}"
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO baselines
+                    (id, tenant_id, entity_type, entity_id, metric, window, stats_json, sample_days, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id, entity_type, entity_id, metric, window) DO UPDATE SET
+                    stats_json = excluded.stats_json,
+                    sample_days = excluded.sample_days,
+                    updated_at = excluded.updated_at
+                """,
+                (bid, tenant_id, entity_type, entity_id, metric, window, json.dumps(stats), int(sample_days), ts_iso),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                """
+                SELECT * FROM baselines
+                WHERE tenant_id = ? AND entity_type = ? AND entity_id = ? AND metric = ? AND window = ?
+                """,
+                (tenant_id, entity_type, entity_id, metric, window),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_baseline(row)
+
+    def list_baselines(
+        self,
+        *,
+        tenant_id: str | None = None,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        metric: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if tenant_id is not None:
+            clauses.append("tenant_id = ?")
+            params.append(tenant_id)
+        if entity_type is not None:
+            clauses.append("entity_type = ?")
+            params.append(entity_type)
+        if entity_id is not None:
+            clauses.append("entity_id = ?")
+            params.append(entity_id)
+        if metric is not None:
+            clauses.append("metric = ?")
+            params.append(metric)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM baselines {where_sql} ORDER BY updated_at DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_baseline(r) for r in rows]

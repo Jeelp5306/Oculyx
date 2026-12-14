@@ -165,6 +165,9 @@ class Rule(BaseModel):
     window_seconds: int | None = None
     threshold: int = Field(default=1, ge=1)
     false_positives: list[str] = Field(default_factory=list)
+    exclusions: list[dict[str, str]] = Field(default_factory=list)
+    logsource: dict[str, str] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)
     test: str = ""
     playbook: str = ""
     builtin: bool = False
@@ -284,11 +287,11 @@ def _max_severity(a: Severity, b: Severity) -> Severity:
 
 def _extract_field(event: NormalizedEvent, field: str) -> str | None:
     parts = field.split(".")
-    if parts == ["device", "id"]:
+    if parts == ["device", "id"] or parts == ["device"]:
         return event.device.id
-    if parts == ["device", "hostname"]:
+    if parts == ["device", "hostname"] or parts in (["host"], ["hostname"]):
         return event.device.hostname
-    if parts == ["device", "os"]:
+    if parts == ["device", "os"] or parts == ["os"]:
         return str(event.device.os)
     if parts == ["group", "name"]:
         return event.group.name if event.group else None
@@ -336,7 +339,7 @@ _TOKEN_RE = re.compile(
     re.VERBOSE,
 )
 
-_KEYWORDS = {"AND", "OR", "NOT", "IN", "CONTAINS", "REGEX"}
+_KEYWORDS = {"AND", "OR", "NOT", "IN", "CONTAINS", "STARTSWITH", "ENDSWITH", "REGEX"}
 
 
 def _tokenize_condition(expr: str) -> list[tuple[str, str]]:
@@ -471,6 +474,24 @@ def _compile_condition(expr: str) -> Callable[[NormalizedEvent], bool]:
                 return sub in actual.lower() if actual is not None else False
 
             return _contains
+
+        if op == "STARTSWITH":
+            prefix = _read_value().lower()
+
+            def _startswith(ev: NormalizedEvent, f: str = field, pfx: str = prefix) -> bool:
+                actual = _extract_field(ev, f)
+                return actual.lower().startswith(pfx) if actual is not None else False
+
+            return _startswith
+
+        if op == "ENDSWITH":
+            suffix = _read_value().lower()
+
+            def _endswith(ev: NormalizedEvent, f: str = field, sfx: str = suffix) -> bool:
+                actual = _extract_field(ev, f)
+                return actual.lower().endswith(sfx) if actual is not None else False
+
+            return _endswith
 
         if op in {"REGEX", "~="}:
             pattern = re.compile(_read_value())
@@ -636,6 +657,39 @@ _SIMPLE_BUILTIN_MATCHERS: dict[str, Callable[[NormalizedEvent], bool]] = {
     "R006": _match_r006,
     "R007": _match_r007,
 }
+
+
+_CASE_INSENSITIVE_EXCLUSION_FIELDS = frozenset(
+    {"user", "target_user", "device.hostname", "host", "hostname", "object_name"}
+)
+
+
+def _event_matches_exclusions(rule: Rule, event: NormalizedEvent) -> bool:
+    for excl in rule.exclusions:
+        field = str(excl.get("field") or "").strip()
+        raw_val = excl.get("value")
+        if not field or raw_val is None:
+            continue
+        actual = _extract_field(event, field)
+        if actual is None:
+            continue
+        val = str(raw_val)
+        op = str(excl.get("op") or "equals").strip().lower()
+        if op == "contains":
+            if val.lower() in actual.lower():
+                return True
+        elif op == "startswith":
+            if actual.lower().startswith(val.lower()):
+                return True
+        elif op == "endswith":
+            if actual.lower().endswith(val.lower()):
+                return True
+        elif field in _CASE_INSENSITIVE_EXCLUSION_FIELDS:
+            if actual.lower() == val.lower():
+                return True
+        elif actual == val:
+            return True
+    return False
 
 
 class DetectionEngine:
@@ -915,6 +969,8 @@ class DetectionEngine:
                 continue
             if rule.id == "R008":
                 continue
+            if _event_matches_exclusions(rule, event):
+                continue
 
             matched = False
             linked_ids: list[str] = [event.event_id]
@@ -1092,3 +1148,86 @@ def replay_rule(
     sandbox_engine = DetectionEngine(rules=[replay_copy])
     cloned_events = [ev.model_copy(deep=True) for ev in events]
     return sandbox_engine.process_batch(cloned_events, device_contexts=device_contexts)
+
+
+def summarize_replay(
+    rule: Rule,
+    events: Iterable[NormalizedEvent],
+    *,
+    time_from: datetime,
+    time_to: datetime,
+    device_contexts: dict[str, DeviceContext] | None = None,
+    sample_limit: int = 20,
+) -> dict[str, Any]:
+    """Replay a rule over a historical time window and compute F2.3 tuning metrics."""
+    from collections import Counter
+
+    start_utc = _normalize_utc(time_from)
+    end_utc = _normalize_utc(time_to)
+    event_list = list(events)
+    results = replay_rule(rule, event_list, device_contexts=device_contexts)
+
+    hits_by_day: dict[str, int] = {}
+    cur_date = start_utc.date()
+    end_date = end_utc.date()
+    while cur_date <= end_date:
+        hits_by_day[cur_date.isoformat()] = 0
+        cur_date += timedelta(days=1)
+
+    entity_counts: Counter[tuple[str, str]] = Counter()
+    alerts_by_id: dict[str, Alert] = {}
+    sample_events: list[dict[str, Any]] = []
+    hit_count = 0
+
+    for res in results:
+        if not res.alerts:
+            continue
+        hit_count += 1
+        ev = res.event
+        day_key = ev.event_time.date().isoformat()
+        hits_by_day[day_key] = hits_by_day.get(day_key, 0) + 1
+        if ev.user:
+            entity_counts[("user", ev.user)] += 1
+        if ev.device.hostname:
+            entity_counts[("host", ev.device.hostname)] += 1
+        if ev.src_ip:
+            entity_counts[("ip", ev.src_ip)] += 1
+        for alert in res.alerts:
+            alerts_by_id[alert.alert_id] = alert
+        if len(sample_events) < sample_limit:
+            sample_events.append(
+                {
+                    "event_id": ev.event_id,
+                    "event_time": ev.event_time.isoformat().replace("+00:00", "Z"),
+                    "device_id": ev.device.id,
+                    "device_hostname": ev.device.hostname,
+                    "user": ev.user,
+                    "target_user": ev.target_user,
+                    "src_ip": ev.src_ip,
+                    "source": ev.source,
+                    "event_code": ev.event_code,
+                    "action": str(ev.action),
+                    "command_line": ev.process.command_line if ev.process else None,
+                    "object_name": ev.object_name,
+                    "message": ev.message,
+                }
+            )
+
+    span_days = max(1.0, (end_utc - start_utc).total_seconds() / 86400.0)
+    return {
+        "rule_id": rule.id,
+        "rule_title": rule.title,
+        "days": round(span_days, 2),
+        "from": start_utc.isoformat().replace("+00:00", "Z"),
+        "to": end_utc.isoformat().replace("+00:00", "Z"),
+        "events_scanned": len(event_list),
+        "hit_count": hit_count,
+        "alert_count": len(alerts_by_id),
+        "estimated_alerts_per_day": round(len(alerts_by_id) / span_days, 2),
+        "hits_per_day": [{"date": d, "count": c} for d, c in sorted(hits_by_day.items())],
+        "top_entities": [
+            {"entity_type": etype, "entity": eval_, "count": cnt}
+            for (etype, eval_), cnt in entity_counts.most_common(10)
+        ],
+        "sample_events": sample_events,
+    }

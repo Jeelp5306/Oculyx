@@ -262,3 +262,14 @@ Project: Hybrid SIEM Dashboard (v1 MVP: Windows + Linux)
   - `Storage.persist_ingest_batch` takes `received_at=...` (not `now=...`).
   - `resolve_tenant_scope` rejects cross-tenant `?tenant_id=...` queries from non-MSSP users with `403 Forbidden` rather than silently rewriting to their own tenant.
 ---
+
+## 2026-12-14 - US-014
+- Created `siem/sigma.py` (`F2.1` & `F2.2`): parses single Sigma YAML, multi-doc YAML (`---`), and bounded `.zip` bundles into `Rule` objects (mapping Windows/Linux fields, modifiers `|contains`/`|startswith`/`|endswith`/`|re`/`|all`/`|windash`, wildcards, `1 of`/`all of`/`and`/`or`/`not`, `| count()` + `timeframe`, `attack.tXXXX` tags, and levels), reports unsupported rules explicitly with `{title, id, source, reason}`, supports bulk-enable by `logsource`/`tag`, and builds the MITRE ATT&CK tactics x techniques coverage matrix (`build_mitre_coverage`) with data-source filtering and recent hit counts.
+- Extended `siem/detection.py` (`F2.3`) with `STARTSWITH`/`ENDSWITH` DSL operators, `Rule.exclusions`/`logsource`/`tags`, `_event_matches_exclusions` (applied prior to rule evaluation/windowing), and `summarize_replay` returning `hit_count`, `hits_per_day`, `top_entities`, `sample_events`, and `estimated_alerts_per_day`.
+- Created `siem/baselines.py` (`F2.4`) and added `baselines` table + helpers (`list_events_in_range`, `list_available_data_sources`, `count_recent_alerts_by_rule`, baseline CRUD) to `siem/storage.py`: tracks `login_hours`, `source_countries`, `hosts_accessed`, `event_volume` (mean/std/EWMA), and `rare_processes` with 14-day maturity gating, plain-English `why` reasons, sensitivity multiplier, `seen_ids` idempotency, ingest-time evaluation in `siem/agent_api.py`, and `mark_baseline_expected`.
+- Extended `siem/dashboard_api.py` with tenant-scoped `POST /v1/rules/sigma/import`, `POST /v1/rules/sigma/bulk-enable`, `GET /v1/mitre/coverage`, `POST /v1/rules/replay`, `POST /v1/rules/{rule_id}/exclusions`, `GET /v1/baselines`, `POST /v1/baselines/evaluate`, and `POST /v1/baselines/expected`.
+- Added `tests/test_sigma_mitre_baselines.py` (86 total tests passing via `uv run pytest -v`).
+- **Learnings for future iterations:**
+  - Keep baseline daily bucketing (`day_str`) in the same local timezone (`_to_local`) as `login_hours` so late-evening UTC timestamps (e.g., `21:42 UTC` = `03:12 IST` next day) align across `login_hours`, `source_countries`, `rare_processes`, and `event_volume`.
+  - Non-tenant rules return `404` when queried via `storage.get_rule(rule_id, tenant_id=other_tenant)` and `403` when cross-tenant `?tenant_id=` is passed by a non-MSSP user.
+---

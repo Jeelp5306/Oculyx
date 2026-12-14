@@ -170,7 +170,7 @@
         "Tests cover Sigma import + MITRE cell update, replay metrics, and synthetic off-hours anomaly alert after 14-day baseline"
       ],
       "priority": 14,
-      "passes": false,
+      "passes": true,
       "notes": ""
     },
     {
