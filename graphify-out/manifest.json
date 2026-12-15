@@ -617,6 +617,66 @@
     "ast_hash": "8eaf059c3f26122bd768030ab09ac6d7",
     "semantic_hash": ""
   },
+  "agents/windows/forwarder/config.go": {
+    "mtime": 1797313924.3607783,
+    "seen": 1797314128.471148,
+    "ast_hash": "f0b648d2d88ab284d6b1c13a79a81d39",
+    "semantic_hash": ""
+  },
+  "agents/windows/forwarder/crypto_enroll.go": {
+    "mtime": 1797313924.7150164,
+    "seen": 1797314128.4711492,
+    "ast_hash": "bf21bc5e2412276aa1c1ea486f791d37",
+    "semantic_hash": ""
+  },
+  "agents/windows/forwarder/event_xml.go": {
+    "mtime": 1797313940.1716402,
+    "seen": 1797314128.4711504,
+    "ast_hash": "70eaed4db5dc15b32a8b115a3daf392a",
+    "semantic_hash": ""
+  },
+  "agents/windows/forwarder/forwarder.go": {
+    "mtime": 1797314072.6888492,
+    "seen": 1797314128.471151,
+    "ast_hash": "e6c1ce36b06355a7a482524174dfb53c",
+    "semantic_hash": ""
+  },
+  "agents/windows/forwarder/forwarder_test.go": {
+    "mtime": 1797314074.8613875,
+    "seen": 1797314128.4711518,
+    "ast_hash": "7b6c38ed86c554b4c52fb9bc85605c95",
+    "semantic_hash": ""
+  },
+  "agents/windows/forwarder/go.mod": {
+    "mtime": 1797313904.9746451,
+    "seen": 1797314128.4711525,
+    "ast_hash": "939d89f6e0234c8ef9c6a6606c35793d",
+    "semantic_hash": ""
+  },
+  "agents/windows/forwarder/main.go": {
+    "mtime": 1797313962.6885934,
+    "seen": 1797314128.4711535,
+    "ast_hash": "3a1eff332b42fae0a0aa93ad0c1066ab",
+    "semantic_hash": ""
+  },
+  "agents/windows/forwarder/state.go": {
+    "mtime": 1797313924.5375006,
+    "seen": 1797314128.4711542,
+    "ast_hash": "645302de3568e6408ccc2674a75b8155",
+    "semantic_hash": ""
+  },
+  "agents/windows/forwarder/winevt_windows.go": {
+    "mtime": 1797313940.3379247,
+    "seen": 1797314128.4711552,
+    "ast_hash": "65186c76ec12088faaa9f61994170952",
+    "semantic_hash": ""
+  },
+  "agents/windows/siem-agent.json": {
+    "mtime": 1797313905.1605687,
+    "seen": 1797314128.471156,
+    "ast_hash": "b28cfa4b45c258ed9b3ee4edee2740f2",
+    "semantic_hash": ""
+  },
   "frontend/package-lock.json": {
     "mtime": 1797149079.0781813,
     "seen": 1797152875.8453712,
