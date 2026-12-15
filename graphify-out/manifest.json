@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "frontend/src/styles.css": {
-    "mtime": 1797316881.3909197,
-    "seen": 1797316907.2508671,
-    "ast_hash": "5689d4f7d3530e20625b7dabcb972a40",
+    "mtime": 1797317140.419832,
+    "seen": 1797317186.111847,
+    "ast_hash": "d255c296a44c9b63943eb50de754ee8b",
     "semantic_hash": ""
   },
   "frontend/src/types.ts": {

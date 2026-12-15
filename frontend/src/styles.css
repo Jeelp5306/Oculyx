@@ -22,7 +22,14 @@ body {
   font-family: var(--font-ui);
   font-size: 14px;
   line-height: 1.5;
+  color-scheme: dark;
+  accent-color: var(--chart-terracotta);
   -webkit-font-smoothing: antialiased;
+}
+
+:root[data-theme='light'],
+:root[data-theme='light'] body {
+  color-scheme: light;
 }
 
 button,
@@ -338,18 +345,58 @@ h3 {
 }
 
 /* Inputs and Buttons */
-input[type='text'],
-input[type='password'],
-input[type='search'],
-input[type='number'],
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='submit']):not([type='button']):not([type='reset']),
 select,
 textarea {
-  background: var(--bg);
+  background-color: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: var(--sp-2) var(--sp-3);
   color: var(--text);
+  caret-color: var(--text);
   width: 100%;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  width: auto;
+  accent-color: var(--chart-terracotta);
+}
+
+input[type='range'] {
+  width: 100%;
+  accent-color: var(--chart-terracotta);
+}
+
+input[type='file'] {
+  width: 100%;
+  color: var(--text);
+  background-color: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: var(--sp-1) var(--sp-2);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.85;
+}
+
+select option {
+  background-color: var(--panel);
+  color: var(--text);
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
+  background-color: var(--bg);
+  transition: background-color 99999s ease-out 0s;
 }
 
 .field {
