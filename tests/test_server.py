@@ -9,7 +9,7 @@ import pyotp
 from fastapi.testclient import TestClient
 
 from siem.auth import UserRole, create_user
-from siem.server import create_app
+from siem.server import create_app, main
 from siem.storage import Storage
 
 
@@ -69,3 +69,16 @@ def test_cookie_secure_env_override_for_local_http(monkeypatch) -> None:
     me_res = client.get("/v1/auth/me")
     assert me_res.status_code == 200
     assert me_res.json()["username"] == "admin1"
+
+
+def test_server_create_admin_cli_creates_mssp_admin(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "cli.db"
+    ca_dir = tmp_path / "ca"
+    monkeypatch.setattr("getpass.getpass", lambda _prompt: "StrongPass#2026!")
+
+    main(["--db", str(db_path), "--ca-dir", str(ca_dir), "--create-admin", "opsadmin"])
+
+    storage = Storage(db_path)
+    user = storage.get_user("opsadmin")
+    assert user is not None
+    assert user["role"] == "mssp_admin"
