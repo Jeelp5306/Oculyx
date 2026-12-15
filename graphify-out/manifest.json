@@ -54,15 +54,15 @@
     "semantic_hash": ""
   },
   "frontend/src/components/EventsChart.tsx": {
-    "mtime": 1797148501.7946265,
-    "seen": 1797152875.845311,
-    "ast_hash": "527589605a6730f91f3cf473cd2a5b84",
+    "mtime": 1797316820.4362175,
+    "seen": 1797316907.2508428,
+    "ast_hash": "59da117556ee316e4664b599b83aa7ab",
     "semantic_hash": ""
   },
   "frontend/src/components/LoginScreen.tsx": {
-    "mtime": 1797148501.7471871,
-    "seen": 1797152875.845312,
-    "ast_hash": "531bc99ab7b96d64fe40d6685c653913",
+    "mtime": 1797316821.7745664,
+    "seen": 1797316907.2508447,
+    "ast_hash": "d7744fb790fe93b97dd4ca8cb8e763f6",
     "semantic_hash": ""
   },
   "frontend/src/components/SeverityBadge.tsx": {
@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "frontend/src/components/Sidebar.tsx": {
-    "mtime": 1797234249.2247305,
-    "seen": 1797234351.1736693,
-    "ast_hash": "8fb10a3e38cb8583068e536dfc1a98a2",
+    "mtime": 1797316820.9227219,
+    "seen": 1797316907.2508478,
+    "ast_hash": "be7f7079fc3dfa332761962d5638a5da",
     "semantic_hash": ""
   },
   "frontend/src/components/StateBlocks.tsx": {
@@ -96,9 +96,9 @@
     "semantic_hash": ""
   },
   "frontend/src/main.tsx": {
-    "mtime": 1797148613.7623942,
-    "seen": 1797152875.8453176,
-    "ast_hash": "c10fd1ff88f07819fb37655ef1ffd3f1",
+    "mtime": 1797316790.2200494,
+    "seen": 1797316907.2508516,
+    "ast_hash": "62f7cd6d5bb1b02f27007b9be3407fe4",
     "semantic_hash": ""
   },
   "frontend/src/pages/AlertsPage.tsx": {
@@ -114,9 +114,9 @@
     "semantic_hash": ""
   },
   "frontend/src/pages/DevicesPage.tsx": {
-    "mtime": 1797233533.6755605,
-    "seen": 1797233624.4798715,
-    "ast_hash": "e9c8f95456f396656794d43cba683270",
+    "mtime": 1797316844.4742336,
+    "seen": 1797316907.2508585,
+    "ast_hash": "6a222154fb57f7015d8df0e16a8e8ace",
     "semantic_hash": ""
   },
   "frontend/src/pages/LogExplorerPage.tsx": {
@@ -126,9 +126,9 @@
     "semantic_hash": ""
   },
   "frontend/src/pages/OverviewPage.tsx": {
-    "mtime": 1797234003.6412654,
-    "seen": 1797234351.1737065,
-    "ast_hash": "39e8688dc55dadc20f3d49868187634f",
+    "mtime": 1797316844.299541,
+    "seen": 1797316907.2508624,
+    "ast_hash": "87bbdde3c41ae339704935a6bb1cda75",
     "semantic_hash": ""
   },
   "frontend/src/pages/ReportsSettingsPages.tsx": {
@@ -144,15 +144,15 @@
     "semantic_hash": ""
   },
   "frontend/src/styles.css": {
-    "mtime": 1797234249.3108385,
-    "seen": 1797234351.1737177,
-    "ast_hash": "1e253288f188fd66f3d67925bf1cf39d",
+    "mtime": 1797316881.3909197,
+    "seen": 1797316907.2508671,
+    "ast_hash": "5689d4f7d3530e20625b7dabcb972a40",
     "semantic_hash": ""
   },
   "frontend/src/types.ts": {
-    "mtime": 1797233971.3299012,
-    "seen": 1797234351.1737204,
-    "ast_hash": "15bd9d6ff4f45073f47381876862d8ba",
+    "mtime": 1797316790.0405593,
+    "seen": 1797316907.25087,
+    "ast_hash": "b1a0de78e0b25d3cb7afcf83ac16f919",
     "semantic_hash": ""
   },
   "frontend/src/utils/format.ts": {
@@ -252,9 +252,9 @@
     "semantic_hash": ""
   },
   "siem/storage.py": {
-    "mtime": 1797232707.604506,
-    "seen": 1797233033.6892917,
-    "ast_hash": "fb1d759d3ed6e15d75c15fb5516dd110",
+    "mtime": 1797316747.329493,
+    "seen": 1797316907.2508967,
+    "ast_hash": "d96420449cdfdb43c353a71263156ec8",
     "semantic_hash": ""
   },
   "tests/test_auth.py": {
@@ -444,9 +444,9 @@
     "semantic_hash": ""
   },
   "frontend/index.html": {
-    "mtime": 1797148452.919287,
-    "seen": 1797152875.8453696,
-    "ast_hash": "c2014cd883b9f3c5f7882315ff389199",
+    "mtime": 1797316747.5260847,
+    "seen": 1797316907.2509356,
+    "ast_hash": "859c6a237b62fe8fbd01f35549fbe91b",
     "semantic_hash": ""
   },
   "progress.txt": {
@@ -642,9 +642,9 @@
     "semantic_hash": ""
   },
   "agents/windows/forwarder/forwarder_test.go": {
-    "mtime": 1797314074.8613875,
-    "seen": 1797314128.4711518,
-    "ast_hash": "7b6c38ed86c554b4c52fb9bc85605c95",
+    "mtime": 1797314896.7405791,
+    "seen": 1797316907.250825,
+    "ast_hash": "88962731cbde6b8d9458cf4562b9b7f5",
     "semantic_hash": ""
   },
   "agents/windows/forwarder/go.mod": {
@@ -675,6 +675,12 @@
     "mtime": 1797313905.1605687,
     "seen": 1797314128.471156,
     "ast_hash": "b28cfa4b45c258ed9b3ee4edee2740f2",
+    "semantic_hash": ""
+  },
+  "frontend/src/tokens.css": {
+    "mtime": 1797316881.1985772,
+    "seen": 1797316907.2508688,
+    "ast_hash": "cdbecd62969b14c98eb038db86544b5e",
     "semantic_hash": ""
   },
   "frontend/package-lock.json": {

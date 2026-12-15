@@ -39,16 +39,16 @@ export function EventsChart({
     <div className="chart-container">
       <div className="chart-legend">
         <span className="legend-item">
-          <span className="legend-swatch" style={{ background: '#F87171' }} /> Critical
+          <span className="legend-swatch" style={{ background: 'var(--critical)' }} /> CRITICAL
         </span>
         <span className="legend-item">
-          <span className="legend-swatch" style={{ background: '#FB923C' }} /> High
+          <span className="legend-swatch" style={{ background: 'var(--high)' }} /> HIGH
         </span>
         <span className="legend-item">
-          <span className="legend-swatch" style={{ background: '#FACC15' }} /> Medium
+          <span className="legend-swatch" style={{ background: 'var(--medium)' }} /> MEDIUM
         </span>
         <span className="legend-item">
-          <span className="legend-swatch" style={{ background: '#60A5FA' }} /> Low
+          <span className="legend-swatch" style={{ background: 'var(--low)' }} /> LOW
         </span>
         {hovered ? (
           <span className="chart-hover-readout" title={`UTC: ${toUtcIso(hovered.bucket)}`}>
@@ -69,8 +69,8 @@ export function EventsChart({
           const tickVal = Math.round(maxVal * ratio);
           return (
             <g key={ratio}>
-              <line x1={padLeft} x2={width - padRight} y1={y} y2={y} stroke="#334155" strokeDasharray="3 3" />
-              <text x={padLeft - 6} y={y + 4} textAnchor="end" fontSize="10" fill="#94A3B8">
+              <line x1={padLeft} x2={width - padRight} y1={y} y2={y} stroke="var(--border)" strokeDasharray="3 3" />
+              <text x={padLeft - 6} y={y + 4} textAnchor="end" fontSize="10" fill="var(--muted)">
                 {tickVal}
               </text>
             </g>
@@ -79,12 +79,16 @@ export function EventsChart({
 
         {buckets.map((b, idx) => {
           const x = padLeft + idx * barStep + (barStep - barWidth) / 2;
+          // Render bottom-up so top-down order reads Critical, High, Medium, Low
           const segments: Array<{ key: string; count: number; color: string }> = [
-            { key: 'low', count: b.low, color: '#60A5FA' },
-            { key: 'medium', count: b.medium, color: '#FACC15' },
-            { key: 'high', count: b.high, color: '#FB923C' },
-            { key: 'critical', count: b.critical, color: '#F87171' },
-          ];
+            { key: 'low', count: b.low, color: 'var(--low)' },
+            { key: 'medium', count: b.medium, color: 'var(--medium)' },
+            { key: 'high', count: b.high, color: 'var(--high)' },
+            { key: 'critical', count: b.critical, color: 'var(--critical)' },
+          ].filter((s) => s.count > 0);
+          const gapPx = 1;
+          const totalGaps = Math.max(0, segments.length - 1) * gapPx;
+          const usableH = Math.max(4, innerH - totalGaps);
           let currentY = padTop + innerH;
 
           return (
@@ -93,20 +97,23 @@ export function EventsChart({
               onMouseEnter={() => setHoveredIdx(idx)}
               onMouseLeave={() => setHoveredIdx(null)}
             >
-              {segments.map((seg) => {
-                if (seg.count <= 0) return null;
-                const h = Math.max(2, (seg.count / maxVal) * innerH);
+              {segments.map((seg, segIdx) => {
+                const h = Math.max(2, (seg.count / maxVal) * usableH);
                 currentY -= h;
+                const rectY = currentY;
+                if (segIdx < segments.length - 1) {
+                  currentY -= gapPx;
+                }
                 return (
                   <rect
                     key={seg.key}
                     x={x}
-                    y={currentY}
+                    y={rectY}
                     width={barWidth}
                     height={h}
-                    rx="1.5"
                     fill={seg.color}
-                    opacity={hoveredIdx === null || hoveredIdx === idx ? 0.92 : 0.45}
+                    stroke={hoveredIdx === idx ? 'var(--text)' : 'none'}
+                    strokeWidth={hoveredIdx === idx ? 1 : 0}
                   />
                 );
               })}
@@ -116,7 +123,7 @@ export function EventsChart({
                   y={height - 6}
                   textAnchor="middle"
                   fontSize="10"
-                  fill="#94A3B8"
+                  fill="var(--muted)"
                 >
                   {formatShortBucket(b.bucket, range)}
                 </text>

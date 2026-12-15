@@ -295,8 +295,13 @@ export function DevicesPage({
                   </div>
 
                   <div className="stack-xs">
-                    <h3>Windows audit &amp; enrolment (Elevated PowerShell)</h3>
-                    <pre className="mono-raw">{`auditpol /set /subcategory:"Logon" /success:enable /failure:enable\n# Save CA cert & enrol via POST /v1/enroll with token "${tokenResult.token}"\n# Store client.crt/client.key under C:\\ProgramData\\siem-agent\\`}</pre>
+                    <h3>Windows forwarder (Elevated PowerShell)</h3>
+                    <pre className="mono-raw">{`.\\siem-forwarder.exe -enroll "${tokenResult.token}" -once\n.\\siem-forwarder.exe`}</pre>
+                  </div>
+
+                  <div className="stack-xs">
+                    <h3>macOS &amp; Android managed endpoints</h3>
+                    <pre className="mono-raw">{`# macOS: enroll.sh (OS=macos) + unified log stream to /var/log/siem-agent/unified.ndjson\n# Android: DPC DeviceAdminReceiver -> SecurityLogging -> mTLS /v1/ingest`}</pre>
                   </div>
                 </div>
               ) : null}

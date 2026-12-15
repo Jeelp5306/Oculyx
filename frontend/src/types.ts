@@ -191,6 +191,7 @@ export interface StatsResponse {
   from: string;
   to: string;
   severity_counts: Record<Severity, number>;
+  previous_severity_counts?: Record<Severity, number>;
   events_over_time: TimeBucket[];
   top_devices: TopDeviceRisk[];
   device_health: {

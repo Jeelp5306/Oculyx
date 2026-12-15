@@ -1556,6 +1556,9 @@ class Storage:
             bucket_seconds = 86400
 
         severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        previous_severity_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        prev_from_dt = _normalize_utc(time_from) - timedelta(seconds=span_seconds)
+        prev_from_ts = _sort_ts(prev_from_dt)
         buckets: dict[str, dict[str, Any]] = {}
         dev_events: dict[str, dict[str, int]] = {}
 
@@ -1595,6 +1598,19 @@ class Storage:
             device_rows = self._conn.execute(
                 f"SELECT * FROM devices {dev_where} ORDER BY id ASC", tuple(dev_params)
             ).fetchall()
+            prev_clauses = ["event_time_sort >= ?", "event_time_sort < ?"]
+            prev_params: list[Any] = [prev_from_ts, from_ts]
+            if tenant_id is not None:
+                prev_clauses.append("tenant_id = ?")
+                prev_params.append(tenant_id)
+            prev_rows = self._conn.execute(
+                f"SELECT severity, COUNT(*) AS cnt FROM events WHERE {' AND '.join(prev_clauses)} GROUP BY severity",
+                tuple(prev_params),
+            ).fetchall()
+            for prow in prev_rows:
+                psev = str(prow["severity"])
+                if psev in previous_severity_counts:
+                    previous_severity_counts[psev] = int(prow["cnt"])
 
         for row in ev_rows:
             sev = str(row["severity"])
@@ -1681,6 +1697,7 @@ class Storage:
             "from": _format_utc_iso(time_from),
             "to": _format_utc_iso(time_to),
             "severity_counts": severity_counts,
+            "previous_severity_counts": previous_severity_counts,
             "events_over_time": list(buckets.values()),
             "top_devices": top_devices[:10],
             "device_health": {"by_status": by_status, "by_os": by_os},

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api/client';
 import type { AuthUser } from '../types';
+import { DrishtiMark } from './Sidebar';
 
 export function LoginScreen({
   onSuccess,
@@ -67,17 +68,9 @@ export function LoginScreen({
     <div className="login-page">
       <div className="login-card" role="main">
         <div className="login-brand">
-          <svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true" className="brand-mark">
-            <path
-              d="M12 2L4 5.5v6.2c0 5 3.4 9.6 8 10.8 4.6-1.2 8-5.8 8-10.8V5.5L12 2z"
-              fill="none"
-              stroke="#38BDF8"
-              strokeWidth="1.8"
-            />
-            <circle cx="12" cy="11.5" r="3" fill="#38BDF8" />
-          </svg>
+          <DrishtiMark size={28} />
           <div>
-            <h1>Hybrid SIEM</h1>
+            <h1>Drishti</h1>
             <p className="muted">Security Operations Center · Sign in</p>
           </div>
         </div>

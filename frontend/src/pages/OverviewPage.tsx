@@ -339,32 +339,48 @@ export function OverviewPage({
       case 'severity_cards':
         return (
           <section key={widgetId} className="sev-cards-grid" aria-label="Events by severity">
-            {SEVERITY_ORDER.map((sev) => (
-              <button
-                key={sev}
-                type="button"
-                className={`sev-card sev-card-${sev}`}
-                onClick={() => onSelectSeverity(sev)}
-              >
-                <div className="sev-card-top">
-                  <span className={`sev-card-label sev-${sev}`}>
-                    <SeverityIcon severity={sev} size={16} />
-                    <span>{SEVERITY_LABEL[sev]}</span>
-                  </span>
-                  <span className="muted small-meta">Open logs →</span>
-                </div>
-                <div className="sev-card-count">{formatNumber(stats!.severity_counts[sev] || 0)}</div>
-              </button>
-            ))}
+            {SEVERITY_ORDER.map((sev) => {
+              const cur = stats!.severity_counts[sev] || 0;
+              const prev = stats!.previous_severity_counts?.[sev];
+              const delta = prev !== undefined ? cur - prev : null;
+              const deltaText =
+                delta === null
+                  ? `Last ${timeRange}`
+                  : delta > 0
+                    ? `+${formatNumber(delta)} vs prev`
+                    : delta < 0
+                      ? `${formatNumber(delta)} vs prev`
+                      : '0 vs prev';
+              return (
+                <button
+                  key={sev}
+                  type="button"
+                  className={`sev-card sev-card-${sev}`}
+                  onClick={() => onSelectSeverity(sev)}
+                >
+                  <div className="sev-card-top">
+                    <span className={`sev-card-label sev-${sev}`}>
+                      <SeverityIcon severity={sev} size={16} />
+                      <span>{SEVERITY_LABEL[sev]}</span>
+                    </span>
+                    <span className="muted small-meta">Logs →</span>
+                  </div>
+                  <div className="sev-card-bottom">
+                    <div className="sev-card-count">{formatNumber(cur)}</div>
+                    <span className="sev-card-delta">{deltaText}</span>
+                  </div>
+                </button>
+              );
+            })}
           </section>
         );
 
       case 'events_chart':
         return (
-          <section key={widgetId} className="panel">
+          <section key={widgetId} className="panel phone-hide">
             <div className="panel-head">
               <h2>Events Over Time (Stacked by Severity)</h2>
-              <span className="muted">{formatNumber(totalEvents)} total events</span>
+              <span className="muted time-tabular">{formatNumber(totalEvents)} total events</span>
             </div>
             <EventsChart buckets={stats!.events_over_time} range={timeRange} />
           </section>
@@ -505,7 +521,7 @@ export function OverviewPage({
 
       case 'top_devices':
         return (
-          <section key={widgetId} className="panel">
+          <section key={widgetId} className="panel phone-hide">
             <div className="panel-head">
               <h2>Top Devices at Risk</h2>
               <button type="button" className="link-btn" onClick={() => onNavigate('devices')}>
@@ -566,12 +582,47 @@ export function OverviewPage({
           </section>
         );
 
-      case 'device_health':
+      case 'device_health': {
+        const osChartColors = [
+          'var(--chart-terracotta)',
+          'var(--chart-olive)',
+          'var(--chart-cream)',
+          'var(--chart-grey)',
+        ];
+        const totalOsDevices = osEntries.reduce((sum, [, c]) => sum + c.total, 0);
         return (
-          <section key={widgetId} className="panel">
+          <section key={widgetId} className="panel phone-hide">
             <div className="panel-head">
               <h2>Device Health by OS</h2>
             </div>
+            {totalOsDevices > 0 ? (
+              <>
+                <div className="os-bar-track" role="img" aria-label="Devices by operating system">
+                  {osEntries.map(([osName, counts], idx) => (
+                    <div
+                      key={osName}
+                      className="os-bar-seg"
+                      style={{
+                        width: `${Math.max(4, (counts.total / totalOsDevices) * 100)}%`,
+                        background: osChartColors[idx % osChartColors.length],
+                      }}
+                      title={`${osName}: ${counts.total}`}
+                    />
+                  ))}
+                </div>
+                <div className="chart-legend" style={{ marginBottom: 'var(--sp-3)' }}>
+                  {osEntries.map(([osName, counts], idx) => (
+                    <span key={osName} className="legend-item">
+                      <span
+                        className="legend-swatch"
+                        style={{ background: osChartColors[idx % osChartColors.length] }}
+                      />
+                      <span className="mono">{osName}</span> ({counts.total})
+                    </span>
+                  ))}
+                </div>
+              </>
+            ) : null}
             <div className="health-summary-row">
               {(['Online', 'Delayed', 'Offline', 'Revoked'] as const).map((st) => (
                 <div key={st} className="health-stat">
@@ -620,10 +671,11 @@ export function OverviewPage({
             )}
           </section>
         );
+      }
 
       case 'manager_kpis':
         return (
-          <section key={widgetId} className="sev-cards-grid" aria-label="SOC Manager KPIs">
+          <section key={widgetId} className="sev-cards-grid phone-hide" aria-label="SOC Manager KPIs">
             <div className="panel stack-xs">
               <span className="muted small-meta">Mean Time to Acknowledge (MTTD)</span>
               <strong className="kpi-value">{managerMetrics.mttd}</strong>
@@ -652,7 +704,7 @@ export function OverviewPage({
 
       case 'analyst_workload':
         return (
-          <section key={widgetId} className="panel">
+          <section key={widgetId} className="panel phone-hide">
             <div className="panel-head">
               <h2>Workload per Analyst</h2>
               <button type="button" className="link-btn" onClick={() => onNavigate('alerts')}>
@@ -692,7 +744,7 @@ export function OverviewPage({
 
       case 'noisy_rules':
         return (
-          <section key={widgetId} className="panel">
+          <section key={widgetId} className="panel phone-hide">
             <div className="panel-head">
               <h2>Top Noisy Rules</h2>
               <button type="button" className="link-btn" onClick={() => onNavigate('rules')}>
@@ -730,7 +782,7 @@ export function OverviewPage({
 
       case 'ciso_posture':
         return (
-          <section key={widgetId} className="sev-cards-grid" aria-label="CISO Risk Posture">
+          <section key={widgetId} className="sev-cards-grid phone-hide" aria-label="CISO Risk Posture">
             <div className="panel stack-xs">
               <span className="muted small-meta">Critical / High Open Incidents</span>
               <strong className="kpi-value">{critHighIncidents.length}</strong>
@@ -768,7 +820,7 @@ export function OverviewPage({
 
       case 'compliance_summary':
         return (
-          <section key={widgetId} className="panel stack-md">
+          <section key={widgetId} className="panel stack-md phone-hide">
             <div className="panel-head" style={{ marginBottom: 0 }}>
               <h2>India Compliance Overview (DPDP &amp; CERT-In)</h2>
               <button type="button" className="link-btn" onClick={() => onNavigate('compliance')}>
@@ -808,7 +860,7 @@ export function OverviewPage({
 
       case 'pinned_searches':
         return (
-          <section key={widgetId} className="panel stack-md">
+          <section key={widgetId} className="panel stack-md phone-hide">
             <div className="panel-head" style={{ marginBottom: 0 }}>
               <h2>Pinned Saved Searches ({pinnedSearches.length})</h2>
               <button type="button" className="link-btn" onClick={() => onNavigate('logs')}>

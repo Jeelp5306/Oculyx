@@ -1,0 +1,126 @@
+/* Drishti Design System Tokens — Warm Obsidian Dark (Default) & Warm Paper Light
+ * Warm flat palette with 1px borders, 4px spacing grid, 6px corner radius.
+ */
+
+:root {
+  --bg: #141311;
+  --panel: #1D1B18;
+  --panel-2: #26231F;
+  --panel-alt: #26231F;
+  --border: #36322C;
+  --text: #F3F0EA;
+  --muted: #A39E93;
+  --accent: #F3F0EA;
+  --accent-text: #141311;
+  --focus: #F3F0EA;
+
+  /* Severities (canonical colors + >=4.5:1 WCAG AA text lightness where needed) */
+  --critical: #EF4444;
+  --critical-text: #F87171;
+  --high: #F97316;
+  --high-text: #F97316;
+  --medium: #EAB308;
+  --medium-text: #EAB308;
+  --low: #7FA88B;
+  --low-text: #7FA88B;
+
+  /* Device status */
+  --online: #4CAF6A;
+  --online-text: #4CAF6A;
+  --delayed: #EAB308;
+  --delayed-text: #EAB308;
+  --offline: #EF4444;
+  --offline-text: #F87171;
+  --revoked: #8A857A;
+  --revoked-text: #A39E93;
+
+  /* Non-severity chart series */
+  --chart-cream: #F3F0EA;
+  --chart-grey: #A39E93;
+  --chart-terracotta: #C8643C;
+  --chart-olive: #8A9A3B;
+
+  /* Warm flat tints (no blue/purple/cool-grey) */
+  --hover-bg: #26231F;
+  --active-bg: #2E2A24;
+  --active-border: #6B665C;
+  --backdrop: rgba(20, 19, 17, 0.78);
+  --stale-bg: #2B2413;
+  --stale-border: #854D0E;
+  --stale-text: #FACC15;
+  --danger-bg: #2C1615;
+  --danger-border: #991B1B;
+  --live-bg: #17271B;
+  --live-border: #2F5E3F;
+  --live-text: #7FA88B;
+
+  --font-ui: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --radius: 6px;
+}
+
+:root[data-theme='light'] {
+  --bg: #FAF8F4;
+  --panel: #FFFFFF;
+  --panel-2: #F1EEE8;
+  --panel-alt: #F1EEE8;
+  --border: #D9D4CA;
+  --text: #1A1815;
+  --muted: #6B665C;
+  --accent: #1A1815;
+  --accent-text: #FAF8F4;
+  --focus: #1A1815;
+
+  /* Severities stay anchored; text lightness darkened within same hue for >=4.5:1 AA contrast on #FFFFFF/#F1EEE8 */
+  --critical: #EF4444;
+  --critical-text: #B91C1C;
+  --high: #F97316;
+  --high-text: #9A3412;
+  --medium: #EAB308;
+  --medium-text: #854D0E;
+  --low: #7FA88B;
+  --low-text: #2F5E3F;
+
+  --online: #4CAF6A;
+  --online-text: #1F6637;
+  --delayed: #EAB308;
+  --delayed-text: #854D0E;
+  --offline: #EF4444;
+  --offline-text: #B91C1C;
+  --revoked: #8A857A;
+  --revoked-text: #6B665C;
+
+  --chart-cream: #1A1815;
+  --chart-grey: #6B665C;
+  --chart-terracotta: #C8643C;
+  --chart-olive: #687628;
+
+  --hover-bg: #F1EEE8;
+  --active-bg: #E7E2D8;
+  --active-border: #8A857A;
+  --backdrop: rgba(26, 24, 21, 0.56);
+  --stale-bg: #FEF6E0;
+  --stale-border: #B45309;
+  --stale-text: #854D0E;
+  --danger-bg: #FDECEB;
+  --danger-border: #B91C1C;
+  --live-bg: #EDF5EF;
+  --live-border: #2F5E3F;
+  --live-text: #1F6637;
+}
+
+:root[data-density='compact'] {
+  --sp-2: 6px;
+  --sp-3: 8px;
+  --sp-4: 10px;
+  --sp-5: 14px;
+  --sp-6: 16px;
+}
