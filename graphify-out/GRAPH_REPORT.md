@@ -1,7 +1,7 @@
 # Graph Report - siem dashboard  (2026-12-15)
 
 ## Corpus Check
-- 112 files · ~152,473 words
+- 112 files · ~152,526 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 6 file(s) not represented in the graph (top: (none) 2, .rules 1, .db-shm 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `c9291970`
+- Built from commit: `6107b10b`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -483,7 +483,7 @@ Nodes (3): get_case_report_endpoint(), post_case_report_endpoint(), _serve_case_
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Storage` connect `Storage` to `test_opensearch_adapter_and_pipeline_worker`, `DeviceType`, `storage.py`, `create_agent_router`, `DeviceOS`, `typing`, `create_dashboard_router`, `handle_telegram_ack_callback`, `baselines.py`, `test_tenants_assets_intel.py`, `dashboard_api.py`, `Alert`, `_format_utc_iso`, `_make_event`, `test_incidents_entities_explain.py`, `test_t01_enroll_reuse_expired_renew_and_revoke_preserves_history`, `test_auth.py`, `_normalize_utc`, `_normalize_utc`, `test_nl_search_and_layouts.py`, `sigma.py`, `.persist_ingest_batch`, `test_compliance_and_health.py`, `ca.py`, `nl_search.py`, `create_dashboard_app`, `Any`, `NormalizedEvent`, `test_e2e_v1.py`, `create_auth_router`, `upsert_channel`, `_read_json_array_body`, `PipelineWorker`, `execute_dsl_search`?**
-  _High betweenness centrality (0.168) - this node is a cross-community bridge._
+  _High betweenness centrality (0.172) - this node is a cross-community bridge._
 - **Are the 75 inferred relationships involving `Storage` (e.g. with `Conventions` and `PipelineWorker`) actually correct?**
   _`Storage` has 75 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `hybrid-siem`, `siem-forwarder` to the rest of the system?**
@@ -491,7 +491,7 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `App.tsx` be split into smaller, more focused modules?**
   _Cohesion score 0.06868686868686869 - nodes in this community are weakly interconnected._
 - **Why does `create_dashboard_router()` connect `create_dashboard_router` to `DeviceType`, `DeviceOS`, `Storage`, `handle_telegram_ack_callback`, `baselines.py`, `dashboard_api.py`, `redact_connector`, `Alert`, `test_auth.py`, `_normalize_utc`, `DashboardAPIError`, `_normalize_utc`, `sigma.py`, `nl_search.py`, `create_dashboard_app`, `Any`, `NormalizedEvent`, `execute_dsl_search`, `parse_iocs_csv`, `Rule`, `create_auth_router`, `upsert_channel`, `execute_dsl_search`, `_serve_case_report`?**
-  _High betweenness centrality (0.036) - this node is a cross-community bridge._
+  _High betweenness centrality (0.044) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `create_dashboard_router()` (e.g. with `_bind_runtime()` and `IncidentOperationError`) actually correct?**
   _`create_dashboard_router()` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **Should `frontend` be split into smaller, more focused modules?**

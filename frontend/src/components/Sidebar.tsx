@@ -30,17 +30,15 @@ const OPERATIONS_NAV: NavItem[] = [
 
 export function OculyxMark({ size = 24 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="oculyx-mark">
       <path
-        d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"
+        d="M2 12Q12 4.5 22 12Q12 19.5 2 12Z"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
+        strokeWidth="2"
         strokeLinejoin="round"
       />
-      <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" strokeWidth="1.75" />
-      <circle cx="12" cy="12" r="1" fill="currentColor" />
+      <circle cx="12" cy="12" r="3" fill="currentColor" />
     </svg>
   );
 }
