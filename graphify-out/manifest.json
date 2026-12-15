@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "frontend/src/components/LoginScreen.tsx": {
-    "mtime": 1797316821.7745664,
-    "seen": 1797316907.2508447,
-    "ast_hash": "d7744fb790fe93b97dd4ca8cb8e763f6",
+    "mtime": 1797318096.85126,
+    "seen": 1797318138.1875212,
+    "ast_hash": "861ec291148735135deda44db94d2054",
     "semantic_hash": ""
   },
   "frontend/src/components/SeverityBadge.tsx": {
@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "frontend/src/components/Sidebar.tsx": {
-    "mtime": 1797316820.9227219,
-    "seen": 1797316907.2508478,
-    "ast_hash": "be7f7079fc3dfa332761962d5638a5da",
+    "mtime": 1797318096.6364083,
+    "seen": 1797318138.187525,
+    "ast_hash": "e4f8ba3d732b2cf00916471cb13278bd",
     "semantic_hash": ""
   },
   "frontend/src/components/StateBlocks.tsx": {
@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "frontend/src/styles.css": {
-    "mtime": 1797317140.419832,
-    "seen": 1797317186.111847,
-    "ast_hash": "d255c296a44c9b63943eb50de754ee8b",
+    "mtime": 1797318096.4165285,
+    "seen": 1797318138.1875448,
+    "ast_hash": "fdaa247e0d365348601c987c19b57e5b",
     "semantic_hash": ""
   },
   "frontend/src/types.ts": {
@@ -444,9 +444,9 @@
     "semantic_hash": ""
   },
   "frontend/index.html": {
-    "mtime": 1797316747.5260847,
-    "seen": 1797316907.2509356,
-    "ast_hash": "859c6a237b62fe8fbd01f35549fbe91b",
+    "mtime": 1797318095.9858675,
+    "seen": 1797318138.187611,
+    "ast_hash": "07f5755885bdff431cb405dd99b4cd15",
     "semantic_hash": ""
   },
   "progress.txt": {
@@ -678,9 +678,9 @@
     "semantic_hash": ""
   },
   "frontend/src/tokens.css": {
-    "mtime": 1797316881.1985772,
-    "seen": 1797316907.2508688,
-    "ast_hash": "cdbecd62969b14c98eb038db86544b5e",
+    "mtime": 1797318096.191954,
+    "seen": 1797318138.1875458,
+    "ast_hash": "13fe4e86fb0cfe9edf7b1e93f932549d",
     "semantic_hash": ""
   },
   "frontend/package-lock.json": {

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api/client';
 import type { AuthUser } from '../types';
-import { DrishtiMark } from './Sidebar';
+import { OculyxMark } from './Sidebar';
 
 export function LoginScreen({
   onSuccess,
@@ -68,9 +68,9 @@ export function LoginScreen({
     <div className="login-page">
       <div className="login-card" role="main">
         <div className="login-brand">
-          <DrishtiMark size={28} />
+          <OculyxMark size={28} />
           <div>
-            <h1>Drishti</h1>
+            <h1>Oculyx</h1>
             <p className="muted">Security Operations Center · Sign in</p>
           </div>
         </div>

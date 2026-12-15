@@ -1,4 +1,4 @@
-/* Drishti SIEM Stylesheet — Flat surfaces, 1px borders, 4px grid, 6px radius */
+/* Oculyx SIEM Stylesheet — Flat surfaces, 1px borders, 4px grid, 6px radius */
 
 :root[data-density='compact'] body {
   font-size: 13px;
@@ -1088,7 +1088,7 @@ select:-webkit-autofill {
   gap: var(--sp-2);
 }
 
-@keyframes drishti-pulse {
+@keyframes oculyx-pulse {
   0%, 100% {
     opacity: 0.55;
   }
@@ -1102,7 +1102,7 @@ select:-webkit-autofill {
   border-radius: var(--radius);
   background: var(--panel-2);
   border: 1px solid var(--border);
-  animation: drishti-pulse 1.5s ease-in-out infinite;
+  animation: oculyx-pulse 1.5s ease-in-out infinite;
 }
 
 .skeleton-card {

@@ -28,7 +28,7 @@ const OPERATIONS_NAV: NavItem[] = [
   { id: 'system', label: 'Health & Setup' },
 ];
 
-export function DrishtiMark({ size = 24 }: { size?: number }) {
+export function OculyxMark({ size = 24 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
       <path
@@ -79,8 +79,8 @@ export function Sidebar({
   return (
     <aside className="sidebar" aria-label="Primary navigation">
       <div className="sidebar-header">
-        <DrishtiMark size={24} />
-        <span className="sidebar-title">Drishti</span>
+        <OculyxMark size={24} />
+        <span className="sidebar-title">Oculyx</span>
       </div>
 
       <nav className="sidebar-nav">
@@ -90,7 +90,7 @@ export function Sidebar({
       </nav>
 
       <div className="sidebar-footer muted">
-        <span>Drishti · Schema v1.0 · ATT&amp;CK v19</span>
+        <span>Oculyx · Schema v1.0 · ATT&amp;CK v19</span>
       </div>
     </aside>
   );
