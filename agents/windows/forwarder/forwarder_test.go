@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -225,4 +226,25 @@ func TestForwarderEnrollIngestHeartbeatAndBookmarks(t *testing.T) {
 	if err != nil || accepted2 != 0 {
 		t.Fatalf("expected 0 duplicate events on second poll, got accepted=%d err=%v", accepted2, err)
 	}
+}
+
+func TestLiveWindowsEventLogProbe(t *testing.T) {
+	if os.Getenv("SIEM_LIVE_WINEVT") != "1" {
+		t.Skip("set SIEM_LIVE_WINEVT=1 to probe host Windows Event Log")
+	}
+	latest, err := latestChannelRecordID("Application")
+	if err != nil {
+		t.Fatalf("latestChannelRecordID(Application): %v", err)
+	}
+	if latest < 3 {
+		t.Skipf("Application channel has too few records (%d)", latest)
+	}
+	recs, err := pollWindowsChannel("Application", latest-3, 5)
+	if err != nil {
+		t.Fatalf("pollWindowsChannel(Application): %v", err)
+	}
+	if len(recs) == 0 {
+		t.Fatalf("expected records after EventRecordID %d, got 0", latest-3)
+	}
+	t.Logf("latest=%d fetched=%d sample_id=%d source=%s record_id=%d", latest, len(recs), recs[0].System.EventID, recs[0].System.Channel, recs[0].System.EventRecordID)
 }
