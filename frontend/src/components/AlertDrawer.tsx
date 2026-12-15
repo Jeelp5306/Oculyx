@@ -118,8 +118,11 @@ export function AlertDrawer({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="drawer-header">
-          <div>
-            <span className="muted mono">{alertId}</span>
+          <div className="stack-xs">
+            <div className="badge-row">
+              <span className="muted mono small-meta">{alertId}</span>
+              {detail ? <SeverityBadge severity={detail.severity} /> : null}
+            </div>
             <h2>{detail ? detail.rule_title : 'Loading alert...'}</h2>
           </div>
           <button type="button" className="btn btn-ghost" onClick={onClose} aria-label="Close drawer">
@@ -132,18 +135,139 @@ export function AlertDrawer({
           {error ? <ErrorState message={error} onRetry={() => loadDetail(alertId)} /> : null}
 
           {detail && !loading ? (
-            <div className="stack-lg">
-              <section className="drawer-section">
-                <div className="badge-row">
-                  <SeverityBadge severity={detail.severity} />
-                  <AlertStatusBadge status={detail.status} />
-                  <span className="tag-pill mono">v{detail.version}</span>
-                  <span className="tag-pill">Count: {detail.count}</span>
+            <div className="stack-md">
+              {canTriage ? (
+                <section className="drawer-section" aria-label="Alert triage actions">
+                  {conflictMsg ? (
+                    <div className="form-error" role="alert">
+                      <span>{conflictMsg} </span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => loadDetail(detail.alert_id)}
+                      >
+                        Reload latest
+                      </button>
+                    </div>
+                  ) : null}
+                  {actionError ? (
+                    <div className="form-error" role="alert">
+                      {actionError}
+                    </div>
+                  ) : null}
+
+                  <div className="drawer-action-bar">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={saving || detail.status === 'acknowledged'}
+                      onClick={() => submitUpdate('acknowledged')}
+                    >
+                      Acknowledge
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={saving}
+                      onClick={() => submitUpdate(undefined)}
+                    >
+                      Assign / Comment
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={saving}
+                      onClick={() => submitUpdate('closed')}
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      disabled={saving}
+                      onClick={() => submitUpdate('false_positive')}
+                    >
+                      Mark False Positive
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleSaveCommentOrAssign} className="grid-2" style={{ marginTop: 'var(--sp-2)' }}>
+                    <div className="field">
+                      <label htmlFor="alert-assignee">Assignee</label>
+                      <input
+                        id="alert-assignee"
+                        type="text"
+                        value={assignee}
+                        onChange={(e) => setAssignee(e.target.value)}
+                        placeholder="analyst1"
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="alert-reason">Reason / Comment</label>
+                      <input
+                        id="alert-reason"
+                        type="text"
+                        value={reason}
+                        onChange={(e) => setReason(e.target.value)}
+                        placeholder="Required for Close / FP..."
+                      />
+                    </div>
+                  </form>
+                </section>
+              ) : (
+                <p className="muted small-meta">Read-only access: your role cannot modify alert state.</p>
+              )}
+
+              <section className="drawer-card stack-md">
+                <div className="panel-head" style={{ marginBottom: 0 }}>
+                  <h3>Summary</h3>
+                  <div className="badge-row">
+                    <AlertStatusBadge status={detail.status} />
+                    <span className="tag-pill mono">v{detail.version}</span>
+                    <span className="tag-pill mono">Count: {detail.count}</span>
+                  </div>
                 </div>
 
+                <div className="drawer-meta-cols">
+                  <div className="stack-xs">
+                    <span className="muted small-meta">Affected Host</span>
+                    <div className="badge-row">
+                      <EntityLink type="host" value={detail.device_hostname || detail.device_id} />
+                      <button
+                        type="button"
+                        className="link-btn small-meta"
+                        onClick={() => onOpenEventInExplorer(detail.device_id)}
+                      >
+                        logs
+                      </button>
+                    </div>
+                  </div>
+                  <div className="stack-xs">
+                    <span className="muted small-meta">User</span>
+                    <span>
+                      {detail.user ? <EntityLink type="user" value={detail.user} /> : <span className="muted">—</span>}
+                      {detail.target_user ? (
+                        <>
+                          {' → '}
+                          <EntityLink type="user" value={detail.target_user} />
+                        </>
+                      ) : null}
+                    </span>
+                  </div>
+                  <div className="stack-xs">
+                    <span className="muted small-meta">Last Seen</span>
+                    <span className="mono small-meta">
+                      <Timestamp value={detail.last_seen} />
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              <section className="drawer-card stack-xs">
+                <h3>Why it fired</h3>
                 <dl className="kv-grid">
-                  <dt>Rule</dt>
-                  <dd className="mono">{detail.rule_id}</dd>
+                  <dt>Detection Rule</dt>
+                  <dd className="mono">{detail.rule_id} · {detail.rule_title}</dd>
                   <dt>MITRE ATT&amp;CK</dt>
                   <dd>
                     {detail.attack_ids.length > 0 ? (
@@ -158,42 +282,9 @@ export function AlertDrawer({
                       <span className="muted">None</span>
                     )}
                   </dd>
-                  <dt>Device / Host</dt>
-                  <dd>
-                    <div className="badge-row">
-                      <EntityLink type="host" value={detail.device_hostname || detail.device_id} />
-                      <button
-                        type="button"
-                        className="link-btn small-meta"
-                        onClick={() => onOpenEventInExplorer(detail.device_id)}
-                      >
-                        Filter logs ({detail.device_id} · {detail.device_os})
-                      </button>
-                    </div>
-                  </dd>
-                  <dt>User</dt>
-                  <dd>
-                    {detail.user ? <EntityLink type="user" value={detail.user} /> : <span className="muted">—</span>}
-                  </dd>
-                  {detail.target_user ? (
-                    <>
-                      <dt>Target user</dt>
-                      <dd>
-                        <EntityLink type="user" value={detail.target_user} />
-                      </dd>
-                    </>
-                  ) : null}
-                  <dt>First seen</dt>
-                  <dd>
-                    <Timestamp value={detail.first_seen} />
-                  </dd>
-                  <dt>Last seen</dt>
-                  <dd>
-                    <Timestamp value={detail.last_seen} />
-                  </dd>
                   <dt>Severity rationale</dt>
                   <dd>
-                    Rule {detail.rule_id} matched ({detail.severity.toUpperCase()}
+                    Rule {detail.rule_id} ({detail.severity.toUpperCase()}
                     {detail.rule && detail.rule.severity !== detail.severity
                       ? `; escalated from ${detail.rule.severity.toUpperCase()} for crown-jewel asset`
                       : ''}
@@ -211,12 +302,12 @@ export function AlertDrawer({
               </section>
 
               {detail.rule?.playbook || (detail.rule?.false_positives.length ?? 0) > 0 ? (
-                <section className="drawer-section">
-                  <h3>Suggested Next Steps &amp; Triage Notes</h3>
+                <section className="drawer-card stack-xs">
+                  <h3>Suggested next steps</h3>
                   {detail.rule?.playbook ? <p>{detail.rule.playbook}</p> : null}
                   {detail.rule && detail.rule.false_positives.length > 0 ? (
                     <div className="stack-xs">
-                      <span className="muted">Common false positives:</span>
+                      <span className="muted small-meta">Common false positives:</span>
                       <ul className="plain-list">
                         {detail.rule.false_positives.map((fp, i) => (
                           <li key={i}>{fp}</li>
@@ -228,87 +319,7 @@ export function AlertDrawer({
               ) : null}
 
               <section className="drawer-section">
-                <h3>Triage Actions</h3>
-                {!canTriage ? (
-                  <p className="muted">Read-only access: your role cannot modify alert state.</p>
-                ) : (
-                  <form onSubmit={handleSaveCommentOrAssign} className="stack-md">
-                    {conflictMsg ? (
-                      <div className="form-error" role="alert">
-                        <span>{conflictMsg} </span>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-xs"
-                          onClick={() => loadDetail(detail.alert_id)}
-                        >
-                          Reload latest
-                        </button>
-                      </div>
-                    ) : null}
-                    {actionError ? (
-                      <div className="form-error" role="alert">
-                        {actionError}
-                      </div>
-                    ) : null}
-
-                    <div className="grid-2">
-                      <div className="field">
-                        <label htmlFor="alert-assignee">Assignee</label>
-                        <input
-                          id="alert-assignee"
-                          type="text"
-                          value={assignee}
-                          onChange={(e) => setAssignee(e.target.value)}
-                          placeholder="analyst1"
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor="alert-reason">Reason / Comment (required for Close / FP)</label>
-                        <input
-                          id="alert-reason"
-                          type="text"
-                          value={reason}
-                          onChange={(e) => setReason(e.target.value)}
-                          placeholder="Approved admin change or investigation note..."
-                        />
-                      </div>
-                    </div>
-
-                    <div className="row-actions wrap">
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={saving || detail.status === 'acknowledged'}
-                        onClick={() => submitUpdate('acknowledged')}
-                      >
-                        Acknowledge
-                      </button>
-                      <button type="submit" className="btn btn-secondary btn-sm" disabled={saving}>
-                        Save Assignee / Comment
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={saving}
-                        onClick={() => submitUpdate('closed')}
-                      >
-                        Close Alert
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        disabled={saving}
-                        onClick={() => submitUpdate('false_positive')}
-                      >
-                        Mark False Positive
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </section>
-
-              <section className="drawer-section">
-                <h3>Related Events Timeline ({detail.related_events.length})</h3>
+                <h3>Related events timeline ({detail.related_events.length})</h3>
                 {detail.related_events.length === 0 ? (
                   <p className="muted">No raw events stored for this alert (e.g. heartbeat silence R008).</p>
                 ) : (
@@ -350,7 +361,7 @@ export function AlertDrawer({
               </section>
 
               <section className="drawer-section">
-                <h3>Alert History ({detail.history.length})</h3>
+                <h3>Alert history ({detail.history.length})</h3>
                 {detail.history.length === 0 ? (
                   <p className="muted">No status changes yet.</p>
                 ) : (

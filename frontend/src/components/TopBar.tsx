@@ -55,31 +55,20 @@ export function TopBar({
     <header className="topbar-wrap">
       <div className="topbar">
         <div className="topbar-left">
-          <div className="segmented" role="group" aria-label="Time range">
-            {(['1h', '24h', '7d'] as TimeRangeKey[]).map((key) => (
-              <button
-                key={key}
-                type="button"
-                className={`seg-btn ${timeRange === key ? 'seg-btn-active' : ''}`}
-                aria-pressed={timeRange === key}
-                onClick={() => onTimeRangeChange(key)}
-              >
-                {key}
-              </button>
-            ))}
-          </div>
-
           <form onSubmit={handleSearchSubmit} className="global-search" role="search">
             <label htmlFor="global-search-input" className="sr-only">
               Search logs (plain text)
             </label>
-            <input
-              id="global-search-input"
-              type="search"
-              value={draftQuery}
-              onChange={(e) => setDraftQuery(e.target.value)}
-              placeholder="Search logs (/ to focus)..."
-            />
+            <div className="top-search-box">
+              <input
+                id="global-search-input"
+                type="search"
+                value={draftQuery}
+                onChange={(e) => setDraftQuery(e.target.value)}
+                placeholder="Search hosts, IPs, rule IDs, or raw logs..."
+              />
+              <kbd className="search-kbd-hint" aria-hidden="true">/</kbd>
+            </div>
             <button type="submit" className="btn btn-secondary btn-sm">
               Search
             </button>
@@ -108,6 +97,20 @@ export function TopBar({
         </div>
 
         <div className="topbar-right">
+          <div className="time-tabs" role="group" aria-label="Time range">
+            {(['1h', '24h', '7d'] as TimeRangeKey[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={`time-tab-btn ${timeRange === key ? 'time-tab-active' : ''}`}
+                aria-pressed={timeRange === key}
+                onClick={() => onTimeRangeChange(key)}
+              >
+                {key}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -115,7 +118,7 @@ export function TopBar({
             aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
             title="Toggle Dark / Light theme"
           >
-            {theme === 'dark' ? '☀ Light' : '☾ Dark'}
+            {theme === 'dark' ? 'Light' : 'Dark'}
           </button>
 
           <button

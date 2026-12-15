@@ -5,7 +5,7 @@ import { SeverityBadge, SeverityIcon } from '../components/SeverityBadge';
 import { AlertStatusBadge, EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
 import { Timestamp } from '../components/Timestamp';
 import type { AlertRecord, AlertStatus, Severity } from '../types';
-import { SEVERITY_LABEL, SEVERITY_ORDER } from '../utils/format';
+import { SEVERITY_LABEL, SEVERITY_ORDER, triggerBlobDownload } from '../utils/format';
 import { useListNavigation } from '../utils/useListNavigation';
 
 export function AlertsPage({
@@ -67,27 +67,47 @@ export function AlertsPage({
 
   const totalAll = counts.critical + counts.high + counts.medium + counts.low;
 
+  function exportAlertsCsv() {
+    const header = ['alert_id', 'severity', 'title', 'device', 'os', 'user', 'count', 'first_seen', 'last_seen', 'status', 'assignee'];
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = items.map((a) =>
+      [a.alert_id, a.severity, a.rule_title, a.device_hostname || a.device_id, a.device_os, a.user || '', a.count, a.first_seen, a.last_seen, a.status, a.assignee || '']
+        .map(esc)
+        .join(','),
+    );
+    const csv = [header.join(','), ...rows].join('\n');
+    triggerBlobDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'oculyx-alerts.csv');
+  }
+
   return (
     <div className="stack-lg">
       <div className="page-head">
         <div>
-          <h1>Alerts</h1>
+          <div className="badge-row">
+            <h1>Alerts Triage</h1>
+            <span className="tag-pill mono">{totalAll} total</span>
+          </div>
           <p className="muted">Grouped security detections with MITRE ATT&amp;CK v19 context and triage workflow.</p>
         </div>
 
-        <div className="field-inline">
-          <label htmlFor="alerts-status-filter">Status</label>
-          <select
-            id="alerts-status-filter"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as AlertStatus | '')}
-          >
-            <option value="">All statuses</option>
-            <option value="new">New</option>
-            <option value="acknowledged">Acknowledged</option>
-            <option value="closed">Closed</option>
-            <option value="false_positive">False Positive</option>
-          </select>
+        <div className="row-actions wrap">
+          <div className="field-inline">
+            <label htmlFor="alerts-status-filter">Status</label>
+            <select
+              id="alerts-status-filter"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as AlertStatus | '')}
+            >
+              <option value="">All statuses</option>
+              <option value="new">New</option>
+              <option value="acknowledged">Acknowledged</option>
+              <option value="closed">Closed</option>
+              <option value="false_positive">False Positive</option>
+            </select>
+          </div>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={exportAlertsCsv} disabled={items.length === 0}>
+            Export CSV
+          </button>
         </div>
       </div>
 

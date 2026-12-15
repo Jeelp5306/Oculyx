@@ -49,11 +49,12 @@ const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
 const DEFAULT_PERSONA_WIDGETS: Record<HomePersona, DashboardWidgetId[]> = {
   analyst: [
     'severity_cards',
-    'incidents_queue',
-    'latest_alerts',
     'events_chart',
-    'pinned_searches',
     'top_devices',
+    'device_health',
+    'latest_alerts',
+    'incidents_queue',
+    'pinned_searches',
   ],
   manager: [
     'manager_kpis',
@@ -360,15 +361,14 @@ export function OverviewPage({
                 >
                   <div className="sev-card-top">
                     <span className={`sev-card-label sev-${sev}`}>
-                      <SeverityIcon severity={sev} size={16} />
+                      <SeverityIcon severity={sev} size={15} />
                       <span>{SEVERITY_LABEL[sev]}</span>
                     </span>
-                    <span className="muted small-meta">Logs →</span>
+                    <span className={`sev-card-delta ${delta && delta > 0 ? `sev-${sev}` : ''}`}>
+                      {deltaText}
+                    </span>
                   </div>
-                  <div className="sev-card-bottom">
-                    <div className="sev-card-count">{formatNumber(cur)}</div>
-                    <span className="sev-card-delta">{deltaText}</span>
-                  </div>
+                  <div className="sev-card-count">{formatNumber(cur)}</div>
                 </button>
               );
             })}
@@ -467,18 +467,18 @@ export function OverviewPage({
                 <table className="data-table">
                   <thead>
                     <tr>
+                      <th>Alert ID</th>
                       <th>Severity</th>
-                      <th>Alert</th>
-                      <th>Device</th>
-                      <th>User</th>
-                      <th>Count</th>
-                      <th>Last Seen</th>
+                      <th>Rule / Detection</th>
+                      <th>Host</th>
+                      <th>Local Timestamp</th>
                       <th>Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     {stats!.latest_alerts.map((a) => (
                       <tr key={a.alert_id} className="clickable-row" onClick={() => onOpenAlert(a.alert_id)}>
+                        <td className="mono">{a.alert_id}</td>
                         <td>
                           <SeverityBadge severity={a.severity} />
                         </td>
@@ -497,14 +497,10 @@ export function OverviewPage({
                             {a.rule_id} {a.attack_ids.join(', ')}
                           </div>
                         </td>
-                        <td>
+                        <td className="mono">
                           <EntityLink type="host" value={a.device_hostname || a.device_id} />
                         </td>
-                        <td>
-                          {a.user ? <EntityLink type="user" value={a.user} /> : <span className="muted">—</span>}
-                        </td>
-                        <td>{a.count}</td>
-                        <td>
+                        <td className="mono">
                           <Timestamp value={a.last_seen} />
                         </td>
                         <td>
@@ -519,14 +515,23 @@ export function OverviewPage({
           </section>
         );
 
-      case 'top_devices':
+      case 'top_devices': {
+        const riskPalette = [
+          'var(--chart-terracotta)',
+          'var(--chart-terracotta)',
+          'var(--chart-olive)',
+          'var(--chart-cream)',
+          'var(--chart-grey)',
+        ];
+        const maxScore = Math.max(
+          1,
+          ...stats!.top_devices.map((d) => d.critical * 10 + d.high * 5 + d.open_alerts + Math.min(20, d.total_events)),
+        );
         return (
           <section key={widgetId} className="panel phone-hide">
             <div className="panel-head">
-              <h2>Top Devices at Risk</h2>
-              <button type="button" className="link-btn" onClick={() => onNavigate('devices')}>
-                View all devices
-              </button>
+              <h2>Top devices at risk</h2>
+              <span className="muted small-meta">Alerts · Events</span>
             </div>
             {stats!.top_devices.length === 0 ? (
               <EmptyState
@@ -539,61 +544,53 @@ export function OverviewPage({
                 }
               />
             ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Device</th>
-                      <th>OS</th>
-                      <th>Open Alerts</th>
-                      <th>Crit / High</th>
-                      <th>Events</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {stats!.top_devices.map((d) => (
-                      <tr key={d.device_id}>
-                        <td>
-                          <div className="badge-row">
-                            <EntityLink type="host" value={d.hostname} />
-                            <button
-                              type="button"
-                              className="link-btn small-meta"
-                              onClick={() => onSelectDevice(d.device_id)}
-                            >
-                              logs
-                            </button>
-                          </div>
-                          <div className="muted mono small-meta">{d.device_id}</div>
-                        </td>
-                        <td>{d.os}</td>
-                        <td>{d.open_alerts}</td>
-                        <td>
-                          <span className="sev-text-critical">{d.critical}</span> /{' '}
-                          <span className="sev-text-high">{d.high}</span>
-                        </td>
-                        <td>{formatNumber(d.total_events)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="risk-bar-list">
+                {stats!.top_devices.slice(0, 5).map((d, idx) => {
+                  const score = d.critical * 10 + d.high * 5 + d.open_alerts + Math.min(20, d.total_events);
+                  const pct = Math.max(10, Math.round((score / maxScore) * 100));
+                  const barColor = riskPalette[idx % riskPalette.length];
+                  return (
+                    <div key={d.device_id} className="risk-bar-item">
+                      <div className="risk-bar-meta">
+                        <div className="badge-row">
+                          <EntityLink type="host" value={d.hostname} />
+                          <button
+                            type="button"
+                            className="link-btn small-meta"
+                            onClick={() => onSelectDevice(d.device_id)}
+                          >
+                            logs
+                          </button>
+                        </div>
+                        <span className="mono time-tabular">
+                          {d.open_alerts} open · {formatNumber(d.total_events)} ev
+                        </span>
+                      </div>
+                      <div className="risk-bar-track">
+                        <div className="risk-bar-fill" style={{ width: `${pct}%`, background: barColor }} />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
         );
+      }
 
       case 'device_health': {
         const osChartColors = [
-          'var(--chart-terracotta)',
           'var(--chart-olive)',
           'var(--chart-cream)',
+          'var(--chart-terracotta)',
           'var(--chart-grey)',
         ];
         const totalOsDevices = osEntries.reduce((sum, [, c]) => sum + c.total, 0);
         return (
           <section key={widgetId} className="panel phone-hide">
             <div className="panel-head">
-              <h2>Device Health by OS</h2>
+              <h2>Device health by OS</h2>
+              <span className="muted small-meta time-tabular">{formatNumber(totalOsDevices)} managed endpoints</span>
             </div>
             {totalOsDevices > 0 ? (
               <>
@@ -610,65 +607,35 @@ export function OverviewPage({
                     />
                   ))}
                 </div>
-                <div className="chart-legend" style={{ marginBottom: 'var(--sp-3)' }}>
-                  {osEntries.map(([osName, counts], idx) => (
-                    <span key={osName} className="legend-item">
-                      <span
-                        className="legend-swatch"
-                        style={{ background: osChartColors[idx % osChartColors.length] }}
-                      />
-                      <span className="mono">{osName}</span> ({counts.total})
-                    </span>
-                  ))}
+                <div className="os-cards-grid">
+                  {osEntries.map(([osName, counts], idx) => {
+                    const pct = Math.round((counts.total / totalOsDevices) * 100);
+                    return (
+                      <div key={osName} className="os-mini-card">
+                        <span className="legend-item">
+                          <span
+                            className="legend-swatch"
+                            style={{ background: osChartColors[idx % osChartColors.length] }}
+                          />
+                          <span className="mono">{osName}</span>
+                        </span>
+                        <span className="mono muted time-tabular">
+                          {counts.total} ({pct}%)
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               </>
             ) : null}
             <div className="health-summary-row">
               {(['Online', 'Delayed', 'Offline', 'Revoked'] as const).map((st) => (
                 <div key={st} className="health-stat">
-                  <span className="muted">{st}</span>
+                  <span className="muted small-meta">{st}</span>
                   <strong>{stats!.device_health.by_status[st] ?? 0}</strong>
                 </div>
               ))}
             </div>
-            {osEntries.length === 0 ? (
-              <EmptyState
-                title="No devices enrolled"
-                description="Create a one-time enrolment token under Devices to onboard your first endpoint."
-                action={
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('devices')}>
-                    Add Device
-                  </button>
-                }
-              />
-            ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>OS</th>
-                      <th>Total</th>
-                      <th>Online</th>
-                      <th>Delayed</th>
-                      <th>Offline</th>
-                      <th>Revoked</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {osEntries.map(([osName, counts]) => (
-                      <tr key={osName}>
-                        <td className="mono">{osName}</td>
-                        <td>{counts.total}</td>
-                        <td>{counts.Online}</td>
-                        <td>{counts.Delayed}</td>
-                        <td>{counts.Offline}</td>
-                        <td>{counts.Revoked}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </section>
         );
       }
@@ -1021,7 +988,29 @@ export function OverviewPage({
         </section>
       ) : null}
 
-      {widgets.filter((w) => w.visible).map((w) => renderWidget(w.id))}
+      {(() => {
+        const visible = widgets.filter((w) => w.visible);
+        const nodes: Array<ReturnType<typeof renderWidget>> = [];
+        for (let i = 0; i < visible.length; i += 1) {
+          const cur = visible[i];
+          const nxt = visible[i + 1];
+          if (
+            (cur.id === 'top_devices' && nxt?.id === 'device_health') ||
+            (cur.id === 'device_health' && nxt?.id === 'top_devices')
+          ) {
+            nodes.push(
+              <div key={`${cur.id}-${nxt.id}`} className="grid-2 phone-hide">
+                {renderWidget(cur.id)}
+                {renderWidget(nxt.id)}
+              </div>,
+            );
+            i += 1;
+          } else {
+            nodes.push(renderWidget(cur.id));
+          }
+        }
+        return nodes;
+      })()}
     </div>
   );
 }

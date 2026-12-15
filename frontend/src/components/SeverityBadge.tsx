@@ -64,8 +64,8 @@ export function SeverityIcon({ severity, size = 14 }: { severity: Severity; size
 
 export function SeverityBadge({ severity }: { severity: Severity }) {
   return (
-    <span className={`sev-badge sev-${severity}`}>
-      <SeverityIcon severity={severity} />
+    <span className={`sev-inline sev-${severity}`}>
+      <SeverityIcon severity={severity} size={13} />
       <span>{SEVERITY_LABEL[severity]}</span>
     </span>
   );

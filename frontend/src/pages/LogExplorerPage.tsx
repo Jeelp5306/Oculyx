@@ -24,6 +24,7 @@ import {
   formatNumber,
   SEVERITY_LABEL,
   SEVERITY_ORDER,
+  triggerBlobDownload,
 } from '../utils/format';
 import { useListNavigation } from '../utils/useListNavigation';
 
@@ -371,23 +372,50 @@ export function LogExplorerPage({
     ? severityCounts.critical + severityCounts.high + severityCounts.medium + severityCounts.low
     : null;
 
+  function exportLogsCsv() {
+    const header = ['event_id', 'event_time', 'severity', 'device', 'os', 'source', 'event_code', 'user', 'src_ip', 'message'];
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = items.map((ev) =>
+      [ev.event_id, ev.event_time, ev.severity, ev.device.hostname || ev.device.id, ev.device.os, ev.source, ev.event_code || '', ev.user || '', ev.src_ip || '', ev.message]
+        .map(esc)
+        .join(','),
+    );
+    triggerBlobDownload(new Blob([[header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8' }), 'oculyx-logs.csv');
+  }
+
   return (
     <div className="stack-lg">
       <div className="page-head">
         <div>
-          <h1>Log Explorer</h1>
+          <div className="badge-row">
+            <h1>Log Explorer</h1>
+            {totalCount !== null ? (
+              <span className="live-count-pill">
+                <span className="live-dot live-dot-on" aria-hidden="true" />
+                <span className="mono">{formatNumber(totalCount)} events</span>
+              </span>
+            ) : null}
+          </div>
           <p className="muted">
             Natural-language search with editable Query DSL, saved views, and plain-text Schema v1.0 logs.
           </p>
         </div>
 
-        <div className="row-actions">
+        <div className="row-actions wrap">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={exportLogsCsv}
+            disabled={items.length === 0}
+          >
+            Export CSV
+          </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => setShowSaved((v) => !v)}
           >
-            {showSaved ? 'Hide Saved Searches' : `Saved Searches (${savedSearches.length})`}
+            {showSaved ? 'Hide Saved' : `Saved Searches (${savedSearches.length})`}
           </button>
           <button type="button" className="btn btn-secondary btn-sm" onClick={addDslFilter}>
             {dslMode ? '+ Add DSL Condition' : 'Query DSL Builder'}
@@ -898,66 +926,78 @@ export function LogExplorerPage({
                         {isOpen ? (
                           <tr className="expanded-row">
                             <td colSpan={8}>
-                              <div className="expanded-panel stack-md">
-                                <dl className="kv-grid">
-                                  <dt>Event ID</dt>
-                                  <dd className="mono">{ev.event_id}</dd>
-                                  <dt>Severity reason</dt>
-                                  <dd>{explainSeverity(ev)}</dd>
-                                  <dt>Ingest time</dt>
-                                  <dd>
-                                    <Timestamp value={ev.ingest_time} />
-                                  </dd>
-                                  <dt>Category / Action</dt>
-                                  <dd className="mono">
-                                    {ev.category} / {ev.action}
-                                  </dd>
-                                  {ev.target_user ? (
-                                    <>
-                                      <dt>Target user</dt>
-                                      <dd>
-                                        <EntityLink type="user" value={ev.target_user} />
-                                      </dd>
-                                    </>
-                                  ) : null}
-                                  {ev.group?.name || ev.group?.sid ? (
-                                    <>
-                                      <dt>Group</dt>
-                                      <dd className="mono">
-                                        {ev.group.name || ''} {ev.group.sid ? `(${ev.group.sid})` : ''}
-                                      </dd>
-                                    </>
-                                  ) : null}
-                                  {ev.object_name ? (
-                                    <>
-                                      <dt>Object</dt>
-                                      <dd className="mono">{ev.object_name}</dd>
-                                    </>
-                                  ) : null}
-                                  {ev.rule_ids.length > 0 ? (
-                                    <>
-                                      <dt>Matched rules</dt>
-                                      <dd className="mono">{ev.rule_ids.join(', ')}</dd>
-                                    </>
-                                  ) : null}
-                                </dl>
-
-                                {ev.process?.command_line ? (
-                                  <div className="stack-xs">
-                                    <div className="badge-row">
-                                      <span className="muted">Process command line</span>
-                                      <EntityLink
-                                        type="process"
-                                        value={ev.process.command_line}
-                                        label="Investigate process"
-                                      />
-                                    </div>
-                                    <pre className="mono-raw">{ev.process.command_line}</pre>
+                              <div className="expanded-panel log-split-inspect">
+                                <div className="stack-md">
+                                  <div className="panel-head" style={{ marginBottom: 0 }}>
+                                    <span className="muted small-meta" style={{ fontWeight: 700, letterSpacing: '0.05em' }}>
+                                      NORMALIZED FIELDS
+                                    </span>
+                                    <span className="muted mono small-meta">Schema v1.0</span>
                                   </div>
-                                ) : null}
+                                  <div className="norm-fields-grid">
+                                    <div>
+                                      <div className="muted mono small-meta">event.id</div>
+                                      <div className="mono">{ev.event_id}</div>
+                                    </div>
+                                    <div>
+                                      <div className="muted mono small-meta">device.hostname</div>
+                                      <div className="mono">{ev.device.hostname || ev.device.id}</div>
+                                    </div>
+                                    <div>
+                                      <div className="muted mono small-meta">device.os</div>
+                                      <div className="mono">{ev.device.os}</div>
+                                    </div>
+                                    <div>
+                                      <div className="muted mono small-meta">category / action</div>
+                                      <div className="mono">{ev.category} / {ev.action}</div>
+                                    </div>
+                                    <div>
+                                      <div className="muted mono small-meta">severity.rationale</div>
+                                      <div>{explainSeverity(ev)}</div>
+                                    </div>
+                                    <div>
+                                      <div className="muted mono small-meta">ingest_time</div>
+                                      <div className="mono"><Timestamp value={ev.ingest_time} /></div>
+                                    </div>
+                                    {ev.target_user ? (
+                                      <div>
+                                        <div className="muted mono small-meta">target_user</div>
+                                        <div><EntityLink type="user" value={ev.target_user} /></div>
+                                      </div>
+                                    ) : null}
+                                    {ev.object_name ? (
+                                      <div>
+                                        <div className="muted mono small-meta">object_name</div>
+                                        <div className="mono">{ev.object_name}</div>
+                                      </div>
+                                    ) : null}
+                                    {ev.rule_ids.length > 0 ? (
+                                      <div>
+                                        <div className="muted mono small-meta">rule_ids</div>
+                                        <div className="mono">{ev.rule_ids.join(', ')}</div>
+                                      </div>
+                                    ) : null}
+                                  </div>
+
+                                  {ev.process?.command_line ? (
+                                    <div className="stack-xs">
+                                      <div className="badge-row">
+                                        <span className="muted mono small-meta">process.command_line</span>
+                                        <EntityLink
+                                          type="process"
+                                          value={ev.process.command_line}
+                                          label="Investigate process"
+                                        />
+                                      </div>
+                                      <pre className="mono-raw">{ev.process.command_line}</pre>
+                                    </div>
+                                  ) : null}
+                                </div>
 
                                 <div className="stack-xs">
-                                  <span className="muted">Raw log (plain text)</span>
+                                  <span className="muted small-meta" style={{ fontWeight: 700, letterSpacing: '0.05em' }}>
+                                    RAW LOG PAYLOAD
+                                  </span>
                                   <pre className="mono-raw">{ev.raw}</pre>
                                 </div>
                               </div>

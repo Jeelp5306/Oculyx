@@ -48,15 +48,15 @@
     "semantic_hash": ""
   },
   "frontend/src/components/AlertDrawer.tsx": {
-    "mtime": 1797233423.28881,
-    "seen": 1797233624.479856,
-    "ast_hash": "df387a026e337c3f0654f39d916442e8",
+    "mtime": 1797318672.210946,
+    "seen": 1797318788.2698438,
+    "ast_hash": "5aa223485c3ae40883375ec7835de823",
     "semantic_hash": ""
   },
   "frontend/src/components/EventsChart.tsx": {
-    "mtime": 1797316820.4362175,
-    "seen": 1797316907.2508428,
-    "ast_hash": "59da117556ee316e4664b599b83aa7ab",
+    "mtime": 1797318628.0150802,
+    "seen": 1797318788.2698524,
+    "ast_hash": "b8db3a9e3a9fde5f092eaed2fe36a911",
     "semantic_hash": ""
   },
   "frontend/src/components/LoginScreen.tsx": {
@@ -66,15 +66,15 @@
     "semantic_hash": ""
   },
   "frontend/src/components/SeverityBadge.tsx": {
-    "mtime": 1797148481.861964,
-    "seen": 1797152875.8453133,
-    "ast_hash": "8e31cc55bbc3d0c8f32902f88eb0ef9f",
+    "mtime": 1797318583.877556,
+    "seen": 1797318788.2698603,
+    "ast_hash": "6a9be7b1aa6dd770bfdfe85c5c3e8094",
     "semantic_hash": ""
   },
   "frontend/src/components/Sidebar.tsx": {
-    "mtime": 1797318168.3350735,
-    "seen": 1797318196.7284892,
-    "ast_hash": "a3f945071890d429e8508cc4bf62d22e",
+    "mtime": 1797318583.6319056,
+    "seen": 1797318788.2698655,
+    "ast_hash": "cec524799aa0754c4d63c25b73299774",
     "semantic_hash": ""
   },
   "frontend/src/components/StateBlocks.tsx": {
@@ -90,9 +90,9 @@
     "semantic_hash": ""
   },
   "frontend/src/components/TopBar.tsx": {
-    "mtime": 1797233533.1099787,
-    "seen": 1797233624.479868,
-    "ast_hash": "4f5220dd6f5473860555f0669e4db4e1",
+    "mtime": 1797318584.1316514,
+    "seen": 1797318788.269873,
+    "ast_hash": "94fc81a658e998fb918c852f66cecb49",
     "semantic_hash": ""
   },
   "frontend/src/main.tsx": {
@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "frontend/src/pages/AlertsPage.tsx": {
-    "mtime": 1797233423.477751,
-    "seen": 1797233624.4798696,
-    "ast_hash": "7be43cfad4a029982e810a8af4248d13",
+    "mtime": 1797318672.449816,
+    "seen": 1797318788.2698777,
+    "ast_hash": "4400f9bc2bbbe7e8f43c6066def3331a",
     "semantic_hash": ""
   },
   "frontend/src/pages/AuditPage.tsx": {
@@ -120,15 +120,15 @@
     "semantic_hash": ""
   },
   "frontend/src/pages/LogExplorerPage.tsx": {
-    "mtime": 1797233559.8057814,
-    "seen": 1797233624.4798732,
-    "ast_hash": "02a9b3dfc48a4d8aa5b89c0e23ac1981",
+    "mtime": 1797318672.7049816,
+    "seen": 1797318788.2698975,
+    "ast_hash": "a63c37f60036061cbfc12c63077c3fb2",
     "semantic_hash": ""
   },
   "frontend/src/pages/OverviewPage.tsx": {
-    "mtime": 1797316844.299541,
-    "seen": 1797316907.2508624,
-    "ast_hash": "87bbdde3c41ae339704935a6bb1cda75",
+    "mtime": 1797318611.4711876,
+    "seen": 1797318788.2699027,
+    "ast_hash": "cf11368099b2144de565805e90985478",
     "semantic_hash": ""
   },
   "frontend/src/pages/ReportsSettingsPages.tsx": {
@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "frontend/src/styles.css": {
-    "mtime": 1797318168.6049705,
-    "seen": 1797318196.7285092,
-    "ast_hash": "b78c03dc0dcdc5cb6211be9f37f228eb",
+    "mtime": 1797318692.5545478,
+    "seen": 1797318788.2699144,
+    "ast_hash": "30753a05cbbd81e188de0f3e474bccd4",
     "semantic_hash": ""
   },
   "frontend/src/types.ts": {

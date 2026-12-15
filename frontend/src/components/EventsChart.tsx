@@ -19,11 +19,11 @@ export function EventsChart({
     );
   }
 
-  const width = 760;
-  const height = 180;
-  const padLeft = 40;
-  const padRight = 12;
-  const padTop = 12;
+  const width = 920;
+  const height = 200;
+  const padLeft = 36;
+  const padRight = 10;
+  const padTop = 10;
   const padBottom = 26;
   const innerW = width - padLeft - padRight;
   const innerH = height - padTop - padBottom;
@@ -31,31 +31,31 @@ export function EventsChart({
   const totals = buckets.map((b) => b.critical + b.high + b.medium + b.low);
   const maxVal = Math.max(1, ...totals);
   const barStep = innerW / buckets.length;
-  const barWidth = Math.max(6, Math.min(34, barStep * 0.68));
+  const barWidth = Math.max(8, barStep * 0.84);
 
   const hovered = hoveredIdx !== null ? buckets[hoveredIdx] : null;
 
   return (
     <div className="chart-container">
-      <div className="chart-legend">
-        <span className="legend-item">
-          <span className="legend-swatch" style={{ background: 'var(--critical)' }} /> CRITICAL
-        </span>
-        <span className="legend-item">
-          <span className="legend-swatch" style={{ background: 'var(--high)' }} /> HIGH
-        </span>
-        <span className="legend-item">
-          <span className="legend-swatch" style={{ background: 'var(--medium)' }} /> MEDIUM
-        </span>
-        <span className="legend-item">
-          <span className="legend-swatch" style={{ background: 'var(--low)' }} /> LOW
-        </span>
+      <div className="chart-legend chart-legend-right">
         {hovered ? (
           <span className="chart-hover-readout" title={`UTC: ${toUtcIso(hovered.bucket)}`}>
             {formatShortBucket(hovered.bucket, range)} — Crit {hovered.critical}, High {hovered.high}, Med{' '}
             {hovered.medium}, Low {hovered.low}
           </span>
         ) : null}
+        <span className="legend-item">
+          <span className="legend-swatch" style={{ background: 'var(--critical)' }} /> Critical
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch" style={{ background: 'var(--high)' }} /> High
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch" style={{ background: 'var(--medium)' }} /> Medium
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch" style={{ background: 'var(--low)' }} /> Low
+        </span>
       </div>
 
       <svg
