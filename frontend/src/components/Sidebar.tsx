@@ -1,10 +1,11 @@
 import type { NavSection, UserRole } from '../types';
-import { canViewAudit } from '../utils/format';
+import { canMutateAdmin, canViewAudit } from '../utils/format';
 
 interface NavItem {
   id: NavSection;
   label: string;
   auditOnly?: boolean;
+  adminOnly?: boolean;
 }
 
 const PRIMARY_NAV: NavItem[] = [
@@ -25,6 +26,7 @@ const OPERATIONS_NAV: NavItem[] = [
   { id: 'context', label: 'Assets & Intel' },
   { id: 'compliance', label: 'India Compliance' },
   { id: 'notifications', label: 'Notifications' },
+  { id: 'users', label: 'Users', adminOnly: true },
   { id: 'system', label: 'Health & Setup' },
 ];
 
@@ -168,6 +170,15 @@ function NavIcon({ id }: { id: NavSection }) {
           <polyline points="3 12 7 12 10 5 14 19 17 12 21 12" />
         </svg>
       );
+    case 'users':
+      return (
+        <svg {...props}>
+          <circle cx="9" cy="8" r="3" />
+          <path d="M3 20c0-3 3-5 6-5s6 2 6 5" />
+          <path d="M17 11a3 3 0 0 0 0-6" />
+          <path d="M21 20c0-2.2-1.5-4-3.5-4.7" />
+        </svg>
+      );
   }
 }
 
@@ -208,7 +219,9 @@ export function Sidebar({
   return (
     <aside className="sidebar" aria-label="Primary navigation">
       <div className="sidebar-header">
-        <OculyxMark size={22} />
+        <div className="sidebar-brand-mark">
+          <OculyxMark size={20} />
+        </div>
         <span className="sidebar-title">Oculyx</span>
         <span className="tag-pill mono small-meta">SIEM</span>
       </div>
@@ -216,7 +229,7 @@ export function Sidebar({
       <nav className="sidebar-nav">
         {PRIMARY_NAV.filter((item) => !item.auditOnly || canViewAudit(role)).map(renderNavBtn)}
         <div className="sidebar-section-label">SOC &amp; Compliance</div>
-        {OPERATIONS_NAV.map(renderNavBtn)}
+        {OPERATIONS_NAV.filter((item) => !item.adminOnly || canMutateAdmin(role)).map(renderNavBtn)}
       </nav>
 
       <div className="sidebar-status-box">

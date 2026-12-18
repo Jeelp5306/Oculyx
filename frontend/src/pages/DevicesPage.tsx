@@ -26,6 +26,9 @@ export function DevicesPage({
   const [tokenResult, setTokenResult] = useState<EnrolmentTokenResponse | null>(null);
   const [copied, setCopied] = useState(false);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [actionNote, setActionNote] = useState<string | null>(null);
 
   const isAdmin = canMutateAdmin(userRole);
 
@@ -67,12 +70,32 @@ export function DevicesPage({
 
   async function handleRevoke(deviceId: string) {
     setActionError(null);
+    setActionNote(null);
     try {
       await api.revokeDevice(deviceId);
       setConfirmRevokeId(null);
       await loadDevices();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Failed to revoke device.');
+    }
+  }
+
+  async function handleDelete(deviceId: string) {
+    setActionError(null);
+    setActionNote(null);
+    setDeleting(true);
+    try {
+      const res = await api.deleteDevice(deviceId);
+      const p = res.purged;
+      setConfirmDeleteId(null);
+      await loadDevices();
+      setActionNote(
+        `Deleted ${p.hostname ?? deviceId}: purged ${p.events} events, ${p.alerts} alerts, ${p.incidents} incidents.`,
+      );
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : 'Failed to delete device.');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -111,6 +134,12 @@ export function DevicesPage({
       {actionError ? (
         <div className="form-error" role="alert">
           {actionError}
+        </div>
+      ) : null}
+
+      {actionNote ? (
+        <div className="form-note" role="status">
+          {actionNote}
         </div>
       ) : null}
 
@@ -181,8 +210,25 @@ export function DevicesPage({
                     <td>{dev.events_per_minute.toFixed(1)}</td>
                     {isAdmin ? (
                       <td>
-                        {dev.revoked ? (
-                          <span className="muted">Revoked</span>
+                        {confirmDeleteId === dev.id ? (
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              onClick={() => handleDelete(dev.id)}
+                              disabled={deleting}
+                            >
+                              {deleting ? 'Deleting…' : 'Confirm Delete + purge logs'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() => setConfirmDeleteId(null)}
+                              disabled={deleting}
+                            >
+                              Cancel
+                            </button>
+                          </div>
                         ) : confirmRevokeId === dev.id ? (
                           <div className="row-actions">
                             <button
@@ -201,13 +247,33 @@ export function DevicesPage({
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-xs"
-                            onClick={() => setConfirmRevokeId(dev.id)}
-                          >
-                            Revoke
-                          </button>
+                          <div className="row-actions">
+                            {dev.revoked ? (
+                              <span className="muted">Revoked</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  setConfirmRevokeId(dev.id);
+                                }}
+                              >
+                                Revoke
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              onClick={() => {
+                                setConfirmRevokeId(null);
+                                setConfirmDeleteId(dev.id);
+                              }}
+                              title="Permanently delete this device and all of its logs"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         )}
                       </td>
                     ) : null}
@@ -290,13 +356,13 @@ export function DevicesPage({
                   </div>
 
                   <div className="stack-xs">
-                    <h3>Linux enrolment &amp; Fluent Bit</h3>
-                    <pre className="mono-raw">{`sudo sh enroll.sh "${tokenResult.token}"\nsudo systemctl enable --now fluent-bit`}</pre>
+                    <h3>Linux — install as a service (starts at boot, auto-restarts)</h3>
+                    <pre className="mono-raw">{`sudo sh run.sh -install -server "https://<SIEM_SERVER>:8443" "${tokenResult.token}"`}</pre>
                   </div>
 
                   <div className="stack-xs">
-                    <h3>Windows forwarder (Elevated PowerShell)</h3>
-                    <pre className="mono-raw">{`.\\siem-forwarder.exe -enroll "${tokenResult.token}" -once\n.\\siem-forwarder.exe`}</pre>
+                    <h3>Windows — install as a service (Elevated PowerShell)</h3>
+                    <pre className="mono-raw">{`.\\siem-forwarder.exe -install -server "https://<SIEM_SERVER>:8443" "${tokenResult.token}"`}</pre>
                   </div>
 
                   <div className="stack-xs">

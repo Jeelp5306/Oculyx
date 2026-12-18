@@ -21,7 +21,7 @@ export type RuleStatus = 'draft' | 'testing' | 'active' | 'disabled';
 
 export type TimeRangeKey = '1h' | '24h' | '7d';
 
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'obsidian' | 'ivory' | 'graphite' | 'espresso';
 
 export type DensityMode = 'comfortable' | 'compact';
 
@@ -42,7 +42,33 @@ export type NavSection =
   | 'system'
   | 'reports'
   | 'settings'
+  | 'users'
   | 'audit';
+
+export interface UserRecord {
+  username: string;
+  tenant_id: string;
+  role: UserRole;
+  failed_attempts: number;
+  locked_until: string | null;
+}
+
+export interface UserMutationResponse {
+  user: UserRecord;
+  totp_secret?: string;
+  totp_uri?: string;
+}
+
+export interface DevicePurgeSummary {
+  device_id?: string;
+  hostname?: string;
+  devices?: number;
+  events: number;
+  dead_letters?: number;
+  alerts: number;
+  incidents: number;
+  baselines?: number;
+}
 
 export interface AuthUser {
   username: string;

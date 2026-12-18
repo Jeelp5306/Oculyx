@@ -29,11 +29,16 @@ from siem.detection import (
     builtin_rules,
 )
 from siem.normaliser import DeadLetterRecord
-from siem.schema import DeviceOS, NormalizedEvent, Severity, _format_utc_iso, _normalize_utc
+from siem.schema import DeviceOS, NormalizedEvent, Severity, _format_utc_iso, _normalize_utc, _utc_now
 
 
 class StorageUnavailableError(RuntimeError):
     """Raised when the backing store or ingest queue cannot accept writes."""
+
+
+class TenantOwnershipError(RuntimeError):
+    """Raised when a write reuses an ID that belongs to another tenant."""
+
 
 _SENSITIVE_DETAIL_KEYS = frozenset(
     {
@@ -96,10 +101,6 @@ def compute_audit_entry_hash(
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def _utc_now(now: datetime | None = None) -> datetime:
-    return _normalize_utc(now) if now is not None else datetime.now(timezone.utc)
 
 
 def _sort_ts(value: datetime | str) -> str:
@@ -840,6 +841,12 @@ class Storage:
 
     # --- Tenants ---
 
+    def _assert_tenant_owns_locked(self, table: str, row_id: str, tenant_id: str) -> None:
+        """Refuse to overwrite a row whose ID already belongs to another tenant."""
+        row = self._conn.execute(f"SELECT tenant_id FROM {table} WHERE id = ?", (row_id,)).fetchone()
+        if row is not None and str(row["tenant_id"]) != tenant_id:
+            raise TenantOwnershipError(f"ID '{row_id}' is not available.")
+
     @staticmethod
     def _row_to_tenant(row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -1265,6 +1272,154 @@ class Storage:
             updated = self._conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
             return self._row_to_device(updated)
 
+    def _delete_alerts_and_clean_incidents_locked(self, alert_ids: list[str]) -> int:
+        """Delete alerts by id, detach them from incidents, and drop incidents left empty."""
+        if not alert_ids:
+            return 0
+        placeholders = ",".join("?" for _ in alert_ids)
+        self._conn.executemany(
+            "DELETE FROM incident_alerts WHERE alert_id = ?", [(a,) for a in alert_ids]
+        )
+        self._conn.execute(f"DELETE FROM alerts WHERE id IN ({placeholders})", tuple(alert_ids))
+        empty = self._conn.execute(
+            "SELECT id FROM incidents WHERE id NOT IN (SELECT DISTINCT incident_id FROM incident_alerts)"
+        ).fetchall()
+        empty_ids = [r["id"] for r in empty]
+        for iid in empty_ids:
+            self._conn.execute("DELETE FROM incident_entities WHERE incident_id = ?", (iid,))
+            self._conn.execute("DELETE FROM incidents WHERE id = ?", (iid,))
+        return len(empty_ids)
+
+    def delete_device(
+        self,
+        device_id: str,
+        *,
+        tenant_id: str | None = None,
+        actor: str = "system",
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Hard-delete a device and its logs: events, dead letters, and derived alerts/incidents.
+
+        The append-only audit trail is preserved (it records the deletion itself). Returns a
+        summary of what was removed, or None when the device does not exist in scope.
+        """
+        ts_iso = _format_utc_iso(_utc_now(now))
+        with self._lock:
+            if tenant_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM devices WHERE id = ? AND tenant_id = ?", (device_id, tenant_id)
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT * FROM devices WHERE id = ?", (device_id,)
+                ).fetchone()
+            if row is None:
+                return None
+            dev_tid = str(row["tenant_id"] or "default")
+            alert_ids = [
+                r["id"]
+                for r in self._conn.execute(
+                    "SELECT id FROM alerts WHERE device_id = ?", (device_id,)
+                ).fetchall()
+            ]
+            incidents_removed = self._delete_alerts_and_clean_incidents_locked(alert_ids)
+            events_removed = int(
+                self._conn.execute(
+                    "DELETE FROM events WHERE device_id = ?", (device_id,)
+                ).rowcount
+                or 0
+            )
+            dead_letters_removed = int(
+                self._conn.execute(
+                    "DELETE FROM dead_letters WHERE device_id = ?", (device_id,)
+                ).rowcount
+                or 0
+            )
+            self._conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+            summary = {
+                "device_id": device_id,
+                "hostname": row["hostname"],
+                "events": events_removed,
+                "dead_letters": dead_letters_removed,
+                "alerts": len(alert_ids),
+                "incidents": incidents_removed,
+            }
+            self._append_audit_locked(
+                ts_iso=ts_iso,
+                actor=actor,
+                action="device.delete",
+                target=device_id,
+                details={k: v for k, v in summary.items() if k != "device_id"},
+                tenant_id=dev_tid,
+            )
+            self._conn.commit()
+            return summary
+
+    def purge_devices_and_logs(
+        self,
+        *,
+        tenant_id: str | None = None,
+        actor: str = "system",
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        """Delete every device and all event-derived data in scope (all tenants when None).
+
+        Preserves users, tenants, rules, assets, configuration, and the audit trail.
+        """
+        ts_iso = _format_utc_iso(_utc_now(now))
+        where = " WHERE tenant_id = ?" if tenant_id is not None else ""
+        params: tuple[Any, ...] = (tenant_id,) if tenant_id is not None else ()
+        with self._lock:
+            def count(table: str) -> int:
+                return int(
+                    self._conn.execute(
+                        f"SELECT COUNT(*) FROM {table}{where}", params
+                    ).fetchone()[0]
+                )
+
+            summary = {
+                "devices": count("devices"),
+                "events": count("events"),
+                "dead_letters": count("dead_letters"),
+                "alerts": count("alerts"),
+                "incidents": count("incidents"),
+                "baselines": count("baselines"),
+            }
+            if tenant_id is not None:
+                self._conn.execute(
+                    "DELETE FROM incident_alerts WHERE incident_id IN "
+                    "(SELECT id FROM incidents WHERE tenant_id = ?)",
+                    params,
+                )
+                self._conn.execute(
+                    "DELETE FROM incident_entities WHERE incident_id IN "
+                    "(SELECT id FROM incidents WHERE tenant_id = ?)",
+                    params,
+                )
+            else:
+                self._conn.execute("DELETE FROM incident_alerts")
+                self._conn.execute("DELETE FROM incident_entities")
+            for table in (
+                "incidents",
+                "alerts",
+                "alert_explanations",
+                "events",
+                "dead_letters",
+                "baselines",
+                "devices",
+            ):
+                self._conn.execute(f"DELETE FROM {table}{where}", params)
+            self._append_audit_locked(
+                ts_iso=ts_iso,
+                actor=actor,
+                action="device.purge_all",
+                target=tenant_id or "*",
+                details=summary,
+                tenant_id=tenant_id or "default",
+            )
+            self._conn.commit()
+            return summary
+
     # --- Events ---
 
     def _insert_event_locked(self, event: NormalizedEvent) -> bool:
@@ -1335,8 +1490,21 @@ class Storage:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
         return [NormalizedEvent.model_validate_json(r["event_json"]) for r in rows]
 
-    def list_event_ids(self) -> list[str]:
+    def has_event_id(self, event_id: str) -> bool:
         with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM events WHERE event_id = ? LIMIT 1", (event_id,)
+            ).fetchone()
+        return row is not None
+
+    def list_event_ids(self, *, limit: int | None = None) -> list[str]:
+        with self._lock:
+            if limit is not None:
+                rows = self._conn.execute(
+                    "SELECT event_id FROM events ORDER BY event_time_sort DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+                return [r["event_id"] for r in reversed(rows)]
             rows = self._conn.execute("SELECT event_id FROM events").fetchall()
         return [r["event_id"] for r in rows]
 
@@ -1580,12 +1748,17 @@ class Storage:
         with self._lock:
             ev_rows = self._conn.execute(
                 f"""
-                SELECT event_time, device_id, severity
+                SELECT
+                    (CAST(strftime('%s', substr(event_time, 1, 19) || 'Z') AS INTEGER) / ?) * ? AS b_epoch,
+                    device_id,
+                    severity,
+                    COUNT(*) AS cnt
                 FROM events
                 WHERE {' AND '.join(ev_clauses)}
-                ORDER BY event_time_sort ASC
+                GROUP BY b_epoch, device_id, severity
+                ORDER BY b_epoch ASC
                 """,
-                tuple(ev_params),
+                (bucket_seconds, bucket_seconds, *ev_params),
             ).fetchall()
             open_alert_rows = self._conn.execute(
                 f"""
@@ -1614,23 +1787,22 @@ class Storage:
 
         for row in ev_rows:
             sev = str(row["severity"])
+            cnt = int(row["cnt"])
             if sev in severity_counts:
-                severity_counts[sev] += 1
-            dt = _normalize_utc(row["event_time"])
-            b_epoch = (int(dt.timestamp()) // bucket_seconds) * bucket_seconds
-            b_iso = _format_utc_iso(datetime.fromtimestamp(b_epoch, tz=timezone.utc))
+                severity_counts[sev] += cnt
+            b_iso = _format_utc_iso(datetime.fromtimestamp(int(row["b_epoch"]), tz=timezone.utc))
             if b_iso not in buckets:
                 buckets[b_iso] = {"bucket": b_iso, "critical": 0, "high": 0, "medium": 0, "low": 0}
             if sev in buckets[b_iso]:
-                buckets[b_iso][sev] += 1
+                buckets[b_iso][sev] += cnt
 
             did = str(row["device_id"])
             counts = dev_events.setdefault(
                 did, {"critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0}
             )
             if sev in counts:
-                counts[sev] += 1
-            counts["total"] += 1
+                counts[sev] += cnt
+            counts["total"] += cnt
 
         open_alerts = [self._row_to_alert(r) for r in open_alert_rows]
         dev_alerts: dict[str, dict[str, int]] = {}
@@ -1706,26 +1878,32 @@ class Storage:
 
     # --- Alerts ---
 
-    def _upsert_alert_locked(self, alert: Alert) -> None:
+    def _upsert_alert_locked(self, alert: Alert, *, preserve_triage: bool = False) -> None:
+        """Insert or update an alert; preserve_triage keeps stored analyst fields on update."""
+        triage_sql = (
+            ""
+            if preserve_triage
+            else """
+                status = excluded.status,
+                assignee = excluded.assignee,
+                version = excluded.version,
+                history_json = excluded.history_json,
+                reason = excluded.reason,"""
+        )
         self._conn.execute(
-            """
+            f"""
             INSERT INTO alerts (
                 id, tenant_id, rule_id, title, severity, status, device_id, group_key, user,
                 count, first_seen, last_seen, assignee, version,
                 history_json, attack_ids_json, event_ids_json,
                 device_hostname, device_os, target_user, reason, notify, metadata_json
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
+            ON CONFLICT(id) DO UPDATE SET {triage_sql}
                 severity = excluded.severity,
-                status = excluded.status,
                 count = excluded.count,
                 first_seen = excluded.first_seen,
                 last_seen = excluded.last_seen,
-                assignee = excluded.assignee,
-                version = excluded.version,
-                history_json = excluded.history_json,
                 event_ids_json = excluded.event_ids_json,
-                reason = excluded.reason,
                 notify = excluded.notify,
                 metadata_json = excluded.metadata_json
             """,
@@ -1958,9 +2136,18 @@ class Storage:
                 row = self._conn.execute("SELECT rule_json FROM rules WHERE id = ?", (rule_id,)).fetchone()
         return Rule.model_validate_json(row["rule_json"]) if row is not None else None
 
+    def get_rule_owner(self, rule_id: str) -> tuple[str, bool] | None:
+        """Return (tenant_id, builtin) for the row holding a rule ID, or None if it is free."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT tenant_id, builtin FROM rules WHERE id = ?", (rule_id,)
+            ).fetchone()
+        return (str(row["tenant_id"]), bool(row["builtin"])) if row is not None else None
+
     def upsert_rule(self, rule: Rule, *, now: datetime | None = None) -> None:
         ts_iso = _format_utc_iso(_utc_now(now))
         with self._lock:
+            self._assert_tenant_owns_locked("rules", rule.id, rule.tenant_id)
             self._conn.execute(
                 """
                 INSERT INTO rules (id, tenant_id, title, version, status, severity, builtin, rule_json, updated_at)
@@ -2048,11 +2235,13 @@ class Storage:
         ts = _utc_now(now)
         with self._lock:
             row = self._conn.execute(
-                "SELECT failed_attempts FROM users WHERE username = ?", (username,)
+                "SELECT failed_attempts, locked_until FROM users WHERE username = ?", (username,)
             ).fetchone()
             if row is None:
                 return 0, None
-            attempts = int(row["failed_attempts"]) + 1
+            # An expired lockout starts a fresh count; otherwise one typo would re-lock the account.
+            lock_expired = bool(row["locked_until"]) and _normalize_utc(row["locked_until"]) <= ts
+            attempts = 1 if lock_expired else int(row["failed_attempts"]) + 1
             locked_until = (
                 _format_utc_iso(ts + timedelta(seconds=lockout_seconds))
                 if attempts >= max_attempts
@@ -2072,6 +2261,97 @@ class Storage:
                 (username,),
             )
             self._conn.commit()
+
+    def list_users(self, *, tenant_id: str | None = None) -> list[dict[str, Any]]:
+        """List users without secrets (never returns password_hash or totp_secret)."""
+        cols = "username, tenant_id, role, failed_attempts, locked_until"
+        with self._lock:
+            if tenant_id is not None:
+                rows = self._conn.execute(
+                    f"SELECT {cols} FROM users WHERE tenant_id = ? ORDER BY username ASC",
+                    (tenant_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    f"SELECT {cols} FROM users ORDER BY username ASC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_users_with_roles(self, roles: tuple[str, ...]) -> int:
+        """Count users holding any of the given roles (used to prevent admin lock-out)."""
+        if not roles:
+            return 0
+        placeholders = ",".join("?" for _ in roles)
+        with self._lock:
+            return int(
+                self._conn.execute(
+                    f"SELECT COUNT(*) FROM users WHERE role IN ({placeholders})", roles
+                ).fetchone()[0]
+            )
+
+    def update_user(
+        self,
+        username: str,
+        *,
+        role: str | None = None,
+        password_hash: str | None = None,
+        totp_secret: str | None = None,
+        tenant_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update a user's role, password, or TOTP secret. Returns public fields, or None."""
+        sets: list[str] = []
+        params: list[Any] = []
+        if role is not None:
+            sets.append("role = ?")
+            params.append(role)
+        if password_hash is not None:
+            sets.append("password_hash = ?")
+            params.append(password_hash)
+        if totp_secret is not None:
+            sets.append("totp_secret = ?")
+            params.append(totp_secret)
+        with self._lock:
+            if tenant_id is not None:
+                guard = self._conn.execute(
+                    "SELECT 1 FROM users WHERE username = ? AND tenant_id = ?",
+                    (username, tenant_id),
+                ).fetchone()
+                if guard is None:
+                    return None
+            if sets:
+                where = "username = ?"
+                where_params = [*params, username]
+                if tenant_id is not None:
+                    where += " AND tenant_id = ?"
+                    where_params.append(tenant_id)
+                cur = self._conn.execute(
+                    f"UPDATE users SET {', '.join(sets)} WHERE {where}", tuple(where_params)
+                )
+                if cur.rowcount == 0:
+                    return None
+                self._conn.commit()
+            row = self._conn.execute(
+                "SELECT username, tenant_id, role, failed_attempts, locked_until "
+                "FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def delete_user(self, username: str, *, tenant_id: str | None = None) -> bool:
+        """Delete a user and invalidate their sessions. Returns True if a row was removed."""
+        with self._lock:
+            if tenant_id is not None:
+                cur = self._conn.execute(
+                    "DELETE FROM users WHERE username = ? AND tenant_id = ?", (username, tenant_id)
+                )
+            else:
+                cur = self._conn.execute("DELETE FROM users WHERE username = ?", (username,))
+            removed = cur.rowcount > 0
+            if removed:
+                self._conn.execute("DELETE FROM sessions WHERE username = ?", (username,))
+                self._conn.execute("DELETE FROM mfa_challenges WHERE username = ?", (username,))
+            self._conn.commit()
+        return removed
 
     def create_mfa_challenge(
         self,
@@ -2413,7 +2693,7 @@ class Storage:
                     if self._insert_event_locked(event):
                         inserted += 1
                 for alert in alerts:
-                    self._upsert_alert_locked(alert)
+                    self._upsert_alert_locked(alert, preserve_triage=True)
                 for dl in dead_letters:
                     raw_text = (
                         dl.raw
@@ -3791,6 +4071,7 @@ class Storage:
                 if row is not None:
                     existing_id = str(row["id"])
             lid = existing_id or f"lay-{uuid4().hex[:12]}"
+            self._assert_tenant_owns_locked("dashboard_layouts", lid, tenant_id)
             self._conn.execute(
                 """
                 INSERT INTO dashboard_layouts
@@ -3945,6 +4226,7 @@ class Storage:
         ts_iso = _format_utc_iso(_utc_now(now))
         pid = playbook_id or f"pb-{uuid4().hex[:12]}"
         with self._lock:
+            self._assert_tenant_owns_locked("playbooks", pid, tenant_id)
             existing = self._conn.execute(
                 "SELECT created_at FROM playbooks WHERE id = ?", (pid,)
             ).fetchone()
@@ -4484,6 +4766,7 @@ class Storage:
         ts_iso = _format_utc_iso(_utc_now(now))
         cid = channel_id or f"nch-{uuid4().hex[:12]}"
         with self._lock:
+            self._assert_tenant_owns_locked("notification_channels", cid, tenant_id)
             existing = self._conn.execute(
                 "SELECT created_at, secrets_enc FROM notification_channels WHERE id = ?", (cid,)
             ).fetchone()
@@ -4610,6 +4893,7 @@ class Storage:
         ts_iso = _format_utc_iso(_utc_now(now))
         rid = rule_id or f"nrule-{uuid4().hex[:12]}"
         with self._lock:
+            self._assert_tenant_owns_locked("notification_rules", rid, tenant_id)
             existing = self._conn.execute(
                 "SELECT created_at FROM notification_rules WHERE id = ?", (rid,)
             ).fetchone()

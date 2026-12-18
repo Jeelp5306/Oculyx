@@ -20,6 +20,7 @@ import { CasesPage } from './pages/CasesPage';
 import { CompliancePage } from './pages/CompliancePage';
 import { ContextPage } from './pages/ContextPage';
 import { DevicesPage } from './pages/DevicesPage';
+import { UsersPage } from './pages/UsersPage';
 import { IncidentsPage } from './pages/IncidentsPage';
 import { LogExplorerPage } from './pages/LogExplorerPage';
 import { NotificationsPage } from './pages/NotificationsPage';
@@ -41,6 +42,7 @@ import type {
   TimeRangeKey,
 } from './types';
 import { computeTimeRange, isMsspRole } from './utils/format';
+import { prefersReducedOrLowPower } from './utils/motion';
 import { isTypingTarget } from './utils/useListNavigation';
 
 const EMPTY_LOG_FILTERS: LogFilters = {
@@ -53,12 +55,45 @@ const EMPTY_LOG_FILTERS: LogFilters = {
   q: '',
 };
 
-function readStoredTheme(): ThemeMode {
+const VALID_THEMES: ReadonlySet<ThemeMode> = new Set([
+  'obsidian',
+  'ivory',
+  'graphite',
+  'espresso',
+]);
+
+function parseStoredTheme(raw: string | null): ThemeMode | null {
+  if (!raw) return null;
+  if (raw === 'dark') return 'obsidian';
+  if (raw === 'light') return 'ivory';
+  return VALID_THEMES.has(raw as ThemeMode) ? (raw as ThemeMode) : null;
+}
+
+function detectSystemTheme(): ThemeMode {
   try {
-    return window.localStorage.getItem('siem.theme') === 'light' ? 'light' : 'dark';
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'ivory' : 'obsidian';
+    }
   } catch {
-    return 'dark';
+    // ignore matchMedia errors
   }
+  return 'obsidian';
+}
+
+function readStoredTheme(username?: string): ThemeMode {
+  try {
+    if (username) {
+      const userTheme = parseStoredTheme(window.localStorage.getItem(`oculyx.theme.${username}`));
+      if (userTheme) return userTheme;
+    }
+    const globalTheme =
+      parseStoredTheme(window.localStorage.getItem('oculyx.theme')) ??
+      parseStoredTheme(window.localStorage.getItem('siem.theme'));
+    if (globalTheme) return globalTheme;
+  } catch {
+    // ignore unavailable storage
+  }
+  return detectSystemTheme();
 }
 
 function readStoredDensity(): DensityMode {
@@ -82,7 +117,7 @@ export function App() {
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
 
-  const [theme, setTheme] = useState<ThemeMode>(readStoredTheme);
+  const [theme, setTheme] = useState<ThemeMode>(() => readStoredTheme());
   const [density, setDensity] = useState<DensityMode>(readStoredDensity);
 
   const [tenants, setTenants] = useState<TenantRecord[]>([]);
@@ -101,13 +136,30 @@ export function App() {
   const pendingGotoRef = useRef<number>(0);
 
   useEffect(() => {
+    if (user?.username) {
+      setTheme(readStoredTheme(user.username));
+    }
+  }, [user?.username]);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
-      window.localStorage.setItem('siem.theme', theme);
+      if (user?.username) {
+        window.localStorage.setItem(`oculyx.theme.${user.username}`, theme);
+      }
+      window.localStorage.setItem('oculyx.theme', theme);
     } catch {
-      // ignore storage quota errors
+      // ignore storage quota or availability errors
     }
-  }, [theme]);
+  }, [theme, user?.username]);
+
+  useEffect(() => {
+    document.documentElement.dataset.live = live ? 'true' : 'false';
+  }, [live]);
+
+  useEffect(() => {
+    document.documentElement.dataset.motion = prefersReducedOrLowPower() ? 'reduced' : 'full';
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.density = density;
@@ -376,7 +428,7 @@ export function App() {
             lastUpdated={lastUpdated}
             isStale={isStale}
             theme={theme}
-            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onSelectTheme={setTheme}
             density={density}
             onToggleDensity={() => setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'))}
             onOpenShortcuts={() => setShortcutHelpOpen(true)}
@@ -475,6 +527,8 @@ export function App() {
             {section === 'reports' ? <ReportsPage timeRange={timeRange} /> : null}
 
             {section === 'settings' ? <SettingsPage user={user} /> : null}
+
+            {section === 'users' ? <UsersPage userRole={user.role} refreshTick={refreshTick} /> : null}
 
             {section === 'audit' ? <AuditPage userRole={user.role} refreshTick={refreshTick} /> : null}
           </main>

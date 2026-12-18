@@ -22,6 +22,10 @@ import type {
   DeviceOS,
   DeviceRecord,
   DeviceType,
+  DevicePurgeSummary,
+  UserMutationResponse,
+  UserRecord,
+  UserRole,
   DPDPBreachRecord,
   DPDPConsentRecord,
   DPDPFullSummary,
@@ -104,10 +108,6 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 
 export function setActiveTenantId(tenantId: string | null): void {
   activeTenantId = tenantId && tenantId.trim() ? tenantId.trim() : null;
-}
-
-export function getActiveTenantId(): string | null {
-  return activeTenantId;
 }
 
 function appendTenantParam(path: string): string {
@@ -1095,6 +1095,42 @@ export const api = {
     return request(`/v1/devices/${encodeURIComponent(deviceId)}`, {
       method: 'DELETE',
     });
+  },
+
+  deleteDevice(deviceId: string): Promise<{ deleted: boolean; purged: DevicePurgeSummary }> {
+    return request(`/v1/devices/${encodeURIComponent(deviceId)}?purge=true`, {
+      method: 'DELETE',
+    });
+  },
+
+  purgeAllDevices(): Promise<{ purged: DevicePurgeSummary }> {
+    return request('/v1/devices?confirm=true', { method: 'DELETE' });
+  },
+
+  getUsers(): Promise<{ items: UserRecord[] }> {
+    return request('/v1/users');
+  },
+
+  createUser(body: {
+    username: string;
+    password: string;
+    role: UserRole;
+  }): Promise<UserMutationResponse> {
+    return request('/v1/users', { method: 'POST', body: JSON.stringify(body) });
+  },
+
+  updateUser(
+    username: string,
+    body: { role?: UserRole; password?: string; reset_mfa?: boolean },
+  ): Promise<UserMutationResponse> {
+    return request(`/v1/users/${encodeURIComponent(username)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  },
+
+  deleteUser(username: string): Promise<{ deleted: boolean; username: string }> {
+    return request(`/v1/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
   },
 
   getRules(): Promise<{ items: RuleRecord[]; rules_version: number }> {

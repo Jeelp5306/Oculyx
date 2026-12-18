@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+import os
 import re
 import sqlite3
 from typing import Any
@@ -15,12 +16,16 @@ from fastapi.responses import JSONResponse
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+import pyotp
+
 from siem.auth import (
     MSSP_ROLES,
     DashboardAPIError,
     UserRole,
     create_auth_router,
+    create_user,
     error_payload,
+    hash_password,
     request_id,
     require_csrf,
     require_roles,
@@ -119,6 +124,7 @@ from siem.nl_search import (
     render_dsl_text,
     translate_nl_search,
 )
+from siem.agent_tls import agent_tls_mode
 from siem.schema import DeviceOS, NormalizedEvent, Severity, _normalize_utc
 from siem.sigma import (
     build_mitre_coverage,
@@ -126,7 +132,7 @@ from siem.sigma import (
     import_sigma_yaml_text,
     import_sigma_zip_bytes,
 )
-from siem.storage import Storage, compute_device_status
+from siem.storage import Storage, TenantOwnershipError, compute_device_status
 
 
 class NLSearchRequest(BaseModel):
@@ -167,6 +173,19 @@ class DeviceTokenRequest(BaseModel):
     device_type: DeviceType = DeviceType.SERVER
     is_crown_jewel: bool = False
     ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+
+
+class UserCreateRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=8, max_length=512)
+    role: UserRole
+    tenant_id: str | None = Field(default=None, max_length=64)
+
+
+class UserUpdateRequest(BaseModel):
+    role: UserRole | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=512)
+    reset_mfa: bool = False
 
 
 class RuleCreateRequest(BaseModel):
@@ -502,6 +521,20 @@ def _parse_utc_param(raw: str, name: str) -> datetime:
             "invalid_request",
             f"Invalid UTC ISO timestamp for '{name}'.",
         ) from exc
+
+
+def _agent_base_url(request: Request) -> str:
+    """URL agents should use: the mTLS listener, never the dashboard's own port."""
+    configured = os.environ.get("SIEM_AGENT_PUBLIC_URL", "").strip()
+    if configured:
+        return configured.rstrip("/")
+    host = request.url.hostname or "localhost"
+    if ":" in host:
+        host = f"[{host}]"
+    explicit_port = os.environ.get("SIEM_AGENT_PORT", "").strip()
+    if agent_tls_mode() == "proxy" and not explicit_port:
+        return f"https://{host}"
+    return f"https://{host}:{explicit_port or '8443'}"
 
 
 def evaluate_silent_devices(
@@ -1389,13 +1422,26 @@ def create_dashboard_router(
         return {"items": storage.list_audit_logs(limit=limit, tenant_id=scope_tid)}
 
     @router.delete("/devices/{device_id}", tags=["devices"])
-    def revoke_device(
+    def revoke_or_delete_device(
         device_id: str,
         tenant_id: str | None = None,
+        purge: bool = Query(default=False),
         session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
+        """Revoke a device (default), or hard-delete it and purge its logs when purge=true."""
         scope_tid = resolve_tenant_scope(session, tenant_id)
+        if purge:
+            summary = storage.delete_device(
+                device_id, tenant_id=scope_tid, actor=session["username"], now=get_now()
+            )
+            if summary is None:
+                raise DashboardAPIError(
+                    status.HTTP_404_NOT_FOUND,
+                    "device_not_found",
+                    f"Device '{device_id}' was not found.",
+                )
+            return {"deleted": True, "purged": summary}
         revoked = storage.revoke_device(
             device_id, tenant_id=scope_tid, actor=session["username"], now=get_now()
         )
@@ -1407,19 +1453,192 @@ def create_dashboard_router(
             )
         return {"device": revoked}
 
+    @router.delete("/devices", tags=["devices"])
+    def purge_all_devices(
+        confirm: bool = Query(default=False),
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        """Delete every device and all event-derived logs in the caller's tenant scope."""
+        if not confirm:
+            raise DashboardAPIError(
+                status.HTTP_400_BAD_REQUEST,
+                "confirmation_required",
+                "Pass confirm=true to purge all devices and their logs.",
+            )
+        scope_tid = resolve_tenant_scope(session, tenant_id, for_write=True)
+        summary = storage.purge_devices_and_logs(
+            tenant_id=scope_tid, actor=session["username"], now=get_now()
+        )
+        return {"purged": summary}
+
+    # --- User Management (RBAC admin) ---
+
+    _USER_ADMIN_ROLES = (UserRole.ADMIN, UserRole.MSSP_ADMIN, UserRole.TENANT_ADMIN)
+    _ADMIN_CAPABLE = ("admin", "mssp_admin", "tenant_admin")
+
+    def _totp_uri(username: str, secret: str) -> str:
+        return pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name="Oculyx SIEM")
+
+    def _guard_assignable_role(session: dict[str, Any], role: UserRole) -> None:
+        if role in MSSP_ROLES and session["role"] not in {str(r) for r in MSSP_ROLES}:
+            raise DashboardAPIError(
+                status.HTTP_403_FORBIDDEN,
+                "forbidden_role",
+                "Only MSSP administrators may assign MSSP roles.",
+            )
+
+    @router.get("/users", tags=["users"])
+    def list_users(
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_USER_ADMIN_ROLES)),
+    ) -> dict[str, Any]:
+        scope_tid = resolve_tenant_scope(session, tenant_id)
+        return {"items": storage.list_users(tenant_id=scope_tid)}
+
+    @router.post("/users", status_code=status.HTTP_201_CREATED, tags=["users"])
+    def create_dashboard_user(
+        body: UserCreateRequest,
+        session: dict[str, Any] = Depends(require_roles(*_USER_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        now = get_now()
+        _guard_assignable_role(session, body.role)
+        target_tid = resolve_tenant_scope(session, body.tenant_id, for_write=True) or "default"
+        try:
+            created = create_user(
+                storage, body.username, body.password, body.role, tenant_id=target_tid
+            )
+        except sqlite3.IntegrityError as exc:
+            raise DashboardAPIError(
+                status.HTTP_409_CONFLICT,
+                "user_exists",
+                f"User '{body.username}' already exists.",
+            ) from exc
+        secret = created["totp_secret"]
+        storage.append_audit_log(
+            actor=session["username"],
+            action="user.create",
+            target=body.username,
+            details={"role": str(body.role), "tenant_id": target_tid},
+            tenant_id=target_tid,
+            now=now,
+        )
+        return {
+            "user": {
+                "username": created["username"],
+                "tenant_id": created["tenant_id"],
+                "role": created["role"],
+            },
+            "totp_secret": secret,
+            "totp_uri": _totp_uri(body.username, secret),
+        }
+
+    @router.patch("/users/{username}", tags=["users"])
+    def update_dashboard_user(
+        username: str,
+        body: UserUpdateRequest,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_USER_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        now = get_now()
+        scope_tid = resolve_tenant_scope(session, tenant_id, for_write=True)
+        existing = storage.get_user(username)
+        if existing is None or (scope_tid is not None and existing["tenant_id"] != scope_tid):
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND, "user_not_found", f"User '{username}' was not found."
+            )
+        if body.role is not None:
+            _guard_assignable_role(session, body.role)
+            demoting = existing["role"] in _ADMIN_CAPABLE and str(body.role) not in _ADMIN_CAPABLE
+            if demoting and storage.count_users_with_roles(_ADMIN_CAPABLE) <= 1:
+                raise DashboardAPIError(
+                    status.HTTP_409_CONFLICT,
+                    "last_admin",
+                    "Cannot demote the last administrator.",
+                )
+        new_secret = pyotp.random_base32() if body.reset_mfa else None
+        updated = storage.update_user(
+            username,
+            role=str(body.role) if body.role is not None else None,
+            password_hash=hash_password(body.password) if body.password else None,
+            totp_secret=new_secret,
+            tenant_id=scope_tid,
+        )
+        if updated is None:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND, "user_not_found", f"User '{username}' was not found."
+            )
+        changed = [
+            k
+            for k, v in (
+                ("role", body.role is not None),
+                ("password", bool(body.password)),
+                ("mfa", body.reset_mfa),
+            )
+            if v
+        ]
+        storage.append_audit_log(
+            actor=session["username"],
+            action="user.update",
+            target=username,
+            details={"changed": changed, "role": updated["role"]},
+            tenant_id=str(updated["tenant_id"] or "default"),
+            now=now,
+        )
+        result: dict[str, Any] = {"user": updated}
+        if new_secret is not None:
+            result["totp_secret"] = new_secret
+            result["totp_uri"] = _totp_uri(username, new_secret)
+        return result
+
+    @router.delete("/users/{username}", tags=["users"])
+    def delete_dashboard_user(
+        username: str,
+        tenant_id: str | None = None,
+        session: dict[str, Any] = Depends(require_roles(*_USER_ADMIN_ROLES)),
+        _csrf: dict[str, Any] = Depends(require_csrf),
+    ) -> dict[str, Any]:
+        now = get_now()
+        if username == session["username"]:
+            raise DashboardAPIError(
+                status.HTTP_409_CONFLICT, "self_delete", "You cannot delete your own account."
+            )
+        scope_tid = resolve_tenant_scope(session, tenant_id, for_write=True)
+        existing = storage.get_user(username)
+        if existing is None or (scope_tid is not None and existing["tenant_id"] != scope_tid):
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND, "user_not_found", f"User '{username}' was not found."
+            )
+        if existing["role"] in _ADMIN_CAPABLE and storage.count_users_with_roles(_ADMIN_CAPABLE) <= 1:
+            raise DashboardAPIError(
+                status.HTTP_409_CONFLICT, "last_admin", "Cannot delete the last administrator."
+            )
+        deleted = storage.delete_user(username, tenant_id=scope_tid)
+        if not deleted:
+            raise DashboardAPIError(
+                status.HTTP_404_NOT_FOUND, "user_not_found", f"User '{username}' was not found."
+            )
+        storage.append_audit_log(
+            actor=session["username"],
+            action="user.delete",
+            target=username,
+            details={"role": existing["role"]},
+            tenant_id=str(existing["tenant_id"] or "default"),
+            now=now,
+        )
+        return {"deleted": True, "username": username}
+
     # --- Multi-tenant Management (F4.4) ---
 
     @router.get("/tenants", tags=["tenants"])
     def list_tenants(
         session: dict[str, Any] = Depends(require_session),
     ) -> dict[str, Any]:
-        allow_all = session["role"] in {
-            UserRole.ADMIN,
-            UserRole.MSSP_ADMIN,
-            UserRole.MSSP_ANALYST,
-        }
-        tid = None if allow_all else str(session.get("tenant_id") or "default")
-        return {"items": storage.list_tenants_with_usage(tenant_id=tid, now=get_now())}
+        scope_tid = resolve_tenant_scope(session)
+        return {"items": storage.list_tenants_with_usage(tenant_id=scope_tid, now=get_now())}
 
     @router.post("/tenants", status_code=status.HTTP_201_CREATED, tags=["tenants"])
     def create_tenant(
@@ -1460,12 +1679,7 @@ def create_dashboard_router(
         session: dict[str, Any] = Depends(require_roles(*_MUTATE_ADMIN_ROLES)),
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
-        if session["role"] == UserRole.TENANT_ADMIN and str(session.get("tenant_id") or "default") != target_tenant_id:
-            raise DashboardAPIError(
-                status.HTTP_403_FORBIDDEN,
-                "forbidden",
-                "Cross-tenant access denied.",
-            )
+        resolve_tenant_scope(session, target_tenant_id, for_write=True)
         updated = storage.update_tenant(
             target_tenant_id,
             name=body.name,
@@ -3271,7 +3485,7 @@ def create_dashboard_router(
         scope_tid = resolve_tenant_scope(session, tenant_id) or str(
             session.get("tenant_id") or "default"
         )
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _agent_base_url(request)
         return get_setup_wizard_state(
             storage, tenant_id=scope_tid, base_url=base_url, now=get_now()
         )
@@ -3285,7 +3499,7 @@ def create_dashboard_router(
         _csrf: dict[str, Any] = Depends(require_csrf),
     ) -> dict[str, Any]:
         target_tid = resolve_tenant_scope(session, tenant_id, for_write=True) or "default"
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _agent_base_url(request)
         try:
             return update_setup_wizard_state(
                 storage,
@@ -3331,6 +3545,15 @@ def create_dashboard_app(
             status_code=exc.status_code,
             content=error_payload(exc.code, exc.message, request_id(request)),
             headers=exc.headers,
+        )
+
+    @app.exception_handler(TenantOwnershipError)
+    async def _handle_tenant_ownership(
+        request: Request, exc: TenantOwnershipError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=error_payload("id_conflict", str(exc), request_id(request)),
         )
 
     @app.exception_handler(RequestValidationError)
