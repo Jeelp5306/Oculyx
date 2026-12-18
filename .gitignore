@@ -30,3 +30,9 @@ data/
 # Graphify / OS
 .DS_Store
 Thumbs.db
+
+# Local database backups
+siem.db.backup-*
+
+# Built forwarder binary (use dist/ or build locally)
+agents/forwarder/siem-forwarder.exe

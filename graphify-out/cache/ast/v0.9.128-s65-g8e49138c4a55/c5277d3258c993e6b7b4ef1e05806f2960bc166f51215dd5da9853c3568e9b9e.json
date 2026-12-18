@@ -1,0 +1,1 @@
+{"nodes": [{"id": "pkg_siem_forwarder", "label": "siem-forwarder", "file_type": "code", "type": "package", "ecosystem": "go", "source_file": "agents/forwarder/go.mod", "source_location": "L1"}], "edges": []}
