@@ -3,7 +3,7 @@ set -eu
 umask 077
 
 DIR="${SIEM_AGENT_DIR:-/etc/siem-agent}"
-HOST="${SIEM_INGEST_HOST:-ingest.siem.example}"
+HOST="${SIEM_INGEST_HOST:-ingest.siem.example:8443}"
 CA_SRC="${SIEM_CA_CERT:-ca.crt}"
 
 if [ "${1-}" != "" ]; then

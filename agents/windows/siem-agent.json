@@ -1,10 +1,10 @@
 {
-  "server_url": "http://localhost:8443",
+  "server_url": "https://localhost:8443",
   "token": "",
   "agent_dir": ".",
   "hostname": "",
   "tls": {
-    "enabled": false,
+    "enabled": true,
     "verify": true,
     "ca_file": "ca.crt"
   },

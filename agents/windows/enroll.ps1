@@ -3,7 +3,7 @@
 param(
     [string]$Token,
     [string]$IngestHost = "ingest.siem.example",
-    [int]$IngestPort = 443,
+    [int]$IngestPort = 8443,
     [string]$CaCertPath = ".\ca.crt",
     [string]$AgentDir = "C:\ProgramData\siem-agent",
     [switch]$SkipAuditPolicy
@@ -64,9 +64,16 @@ if ($openssl) {
     if ($LASTEXITCODE -ne 0) {
         throw "openssl CSR generation failed."
     }
-    $csrPem = Get-Content -LiteralPath $csrPath -Raw
+    $csrPem = [System.IO.File]::ReadAllText($csrPath)
 } else {
-    $rsa = [System.Security.Cryptography.RSA]::Create(3072)
+    # RSA.Create and ExportPkcs8PrivateKey do not work on Windows PowerShell 5.1; CNG works everywhere.
+    $keyParams = [System.Security.Cryptography.CngKeyCreationParameters]::new()
+    $keyParams.ExportPolicy = [System.Security.Cryptography.CngExportPolicies]::AllowPlaintextExport
+    $keyParams.Parameters.Add([System.Security.Cryptography.CngProperty]::new(
+        "Length", [BitConverter]::GetBytes(3072), [System.Security.Cryptography.CngPropertyOptions]::None))
+    $cngKey = [System.Security.Cryptography.CngKey]::Create(
+        [System.Security.Cryptography.CngAlgorithm]::Rsa, $null, $keyParams)
+    $rsa = [System.Security.Cryptography.RSACng]::new($cngKey)
     try {
         $req = New-Object System.Security.Cryptography.X509Certificates.CertificateRequest(
             "CN=pending",
@@ -78,13 +85,14 @@ if ($openssl) {
         $csrB64 = [Convert]::ToBase64String($csrBytes, [System.Base64FormattingOptions]::InsertLineBreaks)
         $csrPem = "-----BEGIN CERTIFICATE REQUEST-----`n$csrB64`n-----END CERTIFICATE REQUEST-----`n"
 
-        $keyBytes = $rsa.ExportPkcs8PrivateKey()
+        $keyBytes = $cngKey.Export([System.Security.Cryptography.CngKeyBlobFormat]::Pkcs8PrivateBlob)
         $keyB64 = [Convert]::ToBase64String($keyBytes, [System.Base64FormattingOptions]::InsertLineBreaks)
         $keyPem = "-----BEGIN PRIVATE KEY-----`n$keyB64`n-----END PRIVATE KEY-----`n"
         [System.IO.File]::WriteAllText($keyPath, $keyPem, [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText($csrPath, $csrPem, [System.Text.UTF8Encoding]::new($false))
     } finally {
         $rsa.Dispose()
+        $cngKey.Dispose()
     }
 }
 
@@ -95,38 +103,32 @@ $payload = @{
     os       = "windows"
 } | ConvertTo-Json -Compress
 
-$caCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path $destCa).Path)
-$enrollUri = "https://${IngestHost}:${IngestPort}/v1/enroll"
-
-$handler = [System.Net.Http.HttpClientHandler]::new()
-$handler.ServerCertificateCustomValidationCallback = {
-    param($sender, $cert, $chain, $errors)
-    if ($errors -eq [System.Net.Security.SslPolicyErrors]::None) { return $true }
-    $customChain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
-    $customChain.ChainPolicy.ExtraStore.Add($caCert) | Out-Null
-    $customChain.ChainPolicy.VerificationFlags = [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::AllowUnknownCertificateAuthority
-    $customChain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
-    if (-not $customChain.Build([System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cert))) {
-        return $false
-    }
-    $root = $customChain.ChainElements[$customChain.ChainElements.Count - 1].Certificate
-    return $root.Thumbprint -eq $caCert.Thumbprint
+# curl.exe ships with Windows 10 1803+ and checks both the CA and the host name.
+# The internal CA publishes no revocation list, so Schannel's revocation lookup is turned off.
+$curl = Join-Path $env:SystemRoot "System32\curl.exe"
+if (-not (Test-Path -LiteralPath $curl)) {
+    throw "curl.exe not found. Windows 10 1803 or later is required."
 }
-
-$http = [System.Net.Http.HttpClient]::new($handler)
+$enrollUri = "https://${IngestHost}:${IngestPort}/v1/enroll"
+$requestPath = Join-Path $AgentDir "enroll-request.json"
+$responsePath = Join-Path $AgentDir "enroll-response.json"
 try {
-    $content = [System.Net.Http.StringContent]::new($payload, [System.Text.Encoding]::UTF8, "application/json")
-    $response = $http.PostAsync($enrollUri, $content).GetAwaiter().GetResult()
-    $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-    if (-not $response.IsSuccessStatusCode) {
-        throw "Enrolment failed ($($response.StatusCode)): $body"
+    # Pass the token through a file in the restricted folder, not the visible command line.
+    [System.IO.File]::WriteAllText($requestPath, $payload, [System.Text.UTF8Encoding]::new($false))
+    $status = & $curl --silent --show-error --ssl-no-revoke --cacert $destCa `
+        --header "Content-Type: application/json" --data-binary "@$requestPath" `
+        --output $responsePath --write-out "%{http_code}" $enrollUri
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not connect securely to $enrollUri (curl exit code $LASTEXITCODE)."
+    }
+    $body = [System.IO.File]::ReadAllText($responsePath)
+    if ($status -notmatch "^2") {
+        throw "Enrolment failed ($status): $body"
     }
     $parsed = $body | ConvertFrom-Json
     [System.IO.File]::WriteAllText($crtPath, $parsed.certificate, [System.Text.UTF8Encoding]::new($false))
 } finally {
-    $http.Dispose()
-    $handler.Dispose()
-    Remove-Item -LiteralPath $csrPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $requestPath, $responsePath, $csrPath -Force -ErrorAction SilentlyContinue
 }
 
 Write-Output "Enrolled device $($parsed.device_id)."

@@ -21,7 +21,7 @@ pipeline:
     - name: http
       match: windows.eventlog
       host: ingest.siem.example
-      port: 443
+      port: 8443
       uri: /v1/ingest
       format: json
       json_date_format: iso8601
@@ -38,7 +38,7 @@ pipeline:
     - name: http
       match: heartbeat
       host: ingest.siem.example
-      port: 443
+      port: 8443
       uri: /v1/heartbeat
       format: json
       tls: on

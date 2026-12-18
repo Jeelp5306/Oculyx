@@ -1,0 +1,24 @@
+{
+  "server_url": "https://localhost:8443",
+  "token": "",
+  "agent_dir": ".",
+  "hostname": "",
+  "tls": {
+    "enabled": true,
+    "verify": true,
+    "ca_file": "ca.crt"
+  },
+  "source_mode": "auto",
+  "syslog_files": [
+    "/var/log/auth.log",
+    "/var/log/secure",
+    "/var/log/syslog",
+    "/var/log/messages"
+  ],
+  "audit_log_path": "/var/log/audit/audit.log",
+  "flush_interval_seconds": 5,
+  "heartbeat_interval_seconds": 60,
+  "batch_size": 100,
+  "max_events_per_poll": 250,
+  "start_at_end": true
+}

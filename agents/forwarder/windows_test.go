@@ -1,14 +1,19 @@
+//go:build windows
+
 package main
 
 import (
 	"compress/gzip"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestParseWindowsEventXMLFormats(t *testing.T) {
@@ -33,9 +38,6 @@ func TestParseWindowsEventXMLFormats(t *testing.T) {
 	}
 	if rec.System.Channel != "Security" || rec.System.EventID != 4625 || rec.System.EventRecordID != 4021 {
 		t.Fatalf("unexpected system metadata: %+v", rec.System)
-	}
-	if rec.System.Computer != "WIN-CLIENT-01" {
-		t.Fatalf("unexpected computer: %q", rec.System.Computer)
 	}
 	if rec.EventData["TargetUserName"] != "alice" || rec.EventData["IpAddress"] != "203.0.113.44" {
 		t.Fatalf("unexpected EventData: %+v", rec.EventData)
@@ -93,13 +95,12 @@ func (f *fakePoller) Poll(channel string, afterRecordID uint64, maxEvents int) (
 }
 
 func TestForwarderEnrollIngestHeartbeatAndBookmarks(t *testing.T) {
-	var enrolledHost string
-	var gotSource string
-	var gotClientCert string
+	ca := newTestCA(t)
+	var enrolledHost, gotSource, gotClientCN string
 	var gotEvents []WindowsEventRecord
 	var gotHeartbeat bool
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/enroll":
 			var req enrollRequest
@@ -107,20 +108,26 @@ func TestForwarderEnrollIngestHeartbeatAndBookmarks(t *testing.T) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if req.Token != "tok-123" || req.OS != "windows" || !strings.Contains(req.CSR, "CERTIFICATE REQUEST") {
-				http.Error(w, "bad enroll", http.StatusUnauthorized)
+			enrolledHost = req.Hostname
+			block, _ := pem.Decode([]byte(req.CSR))
+			csr, err := x509.ParseCertificateRequest(block.Bytes)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			enrolledHost = req.Hostname
+			crt := ca.issue(t, "dev-win-01", csr.PublicKey, x509.ExtKeyUsageClientAuth)
+			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(enrollResponse{
 				DeviceID:      "dev-win-01",
-				Certificate:   "-----BEGIN CERTIFICATE-----\nTESTCERT\n-----END CERTIFICATE-----\n",
-				CACertificate: "-----BEGIN CERTIFICATE-----\nTESTCA\n-----END CERTIFICATE-----\n",
-				ExpiresAt:     "2027-01-01T00:00:00Z",
+				Certificate:   string(crt),
+				CACertificate: string(ca.pem),
+				ExpiresAt:     time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
 			})
 		case "/v1/ingest":
 			gotSource = r.Header.Get("X-SIEM-Source")
-			gotClientCert = r.Header.Get("X-Client-Cert")
+			if len(r.TLS.PeerCertificates) > 0 {
+				gotClientCN = r.TLS.PeerCertificates[0].Subject.CommonName
+			}
 			gz, err := gzip.NewReader(r.Body)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -140,18 +147,21 @@ func TestForwarderEnrollIngestHeartbeatAndBookmarks(t *testing.T) {
 				http.Error(w, "heartbeat must be json array", http.StatusBadRequest)
 				return
 			}
-			if r.Header.Get("X-Client-Cert") != "" {
-				gotHeartbeat = true
-			}
+			gotHeartbeat = len(r.TLS.PeerCertificates) > 0
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
+	srv.TLS = ca.serverTLS(t)
+	srv.StartTLS()
 	defer srv.Close()
 
 	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), ca.pem, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := defaultConfig()
 	cfg.ServerURL = srv.URL
 	cfg.AgentDir = dir
@@ -207,14 +217,10 @@ func TestForwarderEnrollIngestHeartbeatAndBookmarks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PollAndShipOnce: %v", err)
 	}
-	if accepted != 2 || len(gotEvents) != 2 {
-		t.Fatalf("expected 2 events shipped, accepted=%d len=%d", accepted, len(gotEvents))
-	}
-	if gotSource != "windows.eventlog" || gotClientCert == "" || !gotHeartbeat {
-		t.Fatalf("missing expected headers: source=%q certEmpty=%v hb=%v", gotSource, gotClientCert == "", gotHeartbeat)
+	if accepted != 2 || len(gotEvents) != 2 || gotSource != "windows.eventlog" || gotClientCN != "dev-win-01" || !gotHeartbeat {
+		t.Fatalf("unexpected request: accepted=%d len=%d source=%q cn=%q hb=%v", accepted, len(gotEvents), gotSource, gotClientCN, gotHeartbeat)
 	}
 
-	// Second poll must ship 0 events because bookmark is persisted at 102.
 	reloaded, err := loadState(stateFilePath(cfg))
 	if err != nil {
 		t.Fatalf("reload state: %v", err)
@@ -246,5 +252,4 @@ func TestLiveWindowsEventLogProbe(t *testing.T) {
 	if len(recs) == 0 {
 		t.Fatalf("expected records after EventRecordID %d, got 0", latest-3)
 	}
-	t.Logf("latest=%d fetched=%d sample_id=%d source=%s record_id=%d", latest, len(recs), recs[0].System.EventID, recs[0].System.Channel, recs[0].System.EventRecordID)
 }

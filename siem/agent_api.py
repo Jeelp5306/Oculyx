@@ -17,6 +17,7 @@ from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from siem.baselines import evaluate_baselines
 from siem.ca import (
@@ -38,7 +39,9 @@ if TYPE_CHECKING:
 
 MAX_COMPRESSED_BYTES = 5 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
-VALID_SIEM_SOURCES = frozenset({"windows.eventlog", "linux.journald", "linux.auditd"})
+VALID_SIEM_SOURCES = frozenset(
+    {"windows.eventlog", "linux.journald", "linux.auditd", "android.security"}
+)
 
 
 class AgentAPIError(Exception):
@@ -112,13 +115,19 @@ def _error_payload(code: str, message: str, request_id: str) -> dict[str, Any]:
 
 
 def extract_client_cert(request: Request) -> Any:
-    """Extract client cert from ASGI scope (TLS peer helper) or X-Client-Cert header."""
+    """Return the TLS peer certificate, or the proxy header when the app explicitly trusts it.
+
+    A certificate is public, so the X-Client-Cert header proves nothing by itself. It is only
+    honoured when a reverse proxy has verified the handshake and overwrites the header.
+    """
     if "client_cert" in request.scope:
         return request.scope["client_cert"]
     tls_ext = request.scope.get("extensions", {}).get("tls")
     if isinstance(tls_ext, dict) and tls_ext.get("client_cert"):
         return tls_ext["client_cert"]
-    return request.headers.get("x-client-cert")
+    if getattr(request.app.state, "trust_client_cert_header", False):
+        return request.headers.get("x-client-cert")
+    return None
 
 
 def require_client_cert(
@@ -271,13 +280,20 @@ def create_agent_router(
 
     manage_engine = engine is None
     if engine is None:
-        active_engine = DetectionEngine(rules=storage.list_rules())
+        active_engine = DetectionEngine(
+            rules=storage.list_rules(),
+            event_exists_checker=storage.has_event_id,
+        )
         active_engine.load_state(
             alerts=storage.list_alerts(),
-            seen_event_ids=storage.list_event_ids(),
+            seen_event_ids=storage.list_event_ids(limit=50_000),
         )
     else:
         active_engine = engine
+        if active_engine._event_exists_checker is None:
+            active_engine._event_exists_checker = storage.has_event_id
+    if active_engine.alert_loader is None:
+        active_engine.alert_loader = storage.get_alert
     active_intel = intel_matcher or IntelMatcher()
     synced_rules_version = storage.rules_version
     synced_intel_version = storage.intel_version
@@ -369,9 +385,8 @@ def create_agent_router(
 
     @router.post("/ingest", status_code=status.HTTP_202_ACCEPTED)
     async def ingest_events(request: Request) -> dict[str, int]:
-        nonlocal synced_rules_version, synced_intel_version
         now = get_now()
-        verified = require_client_cert(request, storage, ca, now=now)
+        verified = await run_in_threadpool(lambda: require_client_cert(request, storage, ca, now=now))
         _enforce_rate_limit(verified.device_id, now)
 
         source_tag = request.headers.get("x-siem-source", "").strip()
@@ -384,132 +399,144 @@ def create_agent_router(
 
         records = await _read_json_array_body(request)
 
-        dev_rec = verified.device
-        tenant_id = str(dev_rec.get("tenant_id") or "default")
-        asset = storage.find_asset_for_device(tenant_id, dev_rec["hostname"])
-        asset_tags = [str(t).lower() for t in (asset.get("tags", []) if asset else [])]
-        is_cj = bool(dev_rec.get("is_crown_jewel", False)) or ("domain-controller" in asset_tags)
-        crit = int(asset["criticality"]) if asset else (4 if is_cj else 3)
-        holds_pii = bool(asset["holds_personal_data"]) if asset else False
+        def _process_and_persist() -> dict[str, int]:
+            nonlocal synced_rules_version, synced_intel_version
+            dev_rec = verified.device
+            tenant_id = str(dev_rec.get("tenant_id") or "default")
+            asset = storage.find_asset_for_device(tenant_id, dev_rec["hostname"])
+            asset_tags = [str(t).lower() for t in (asset.get("tags", []) if asset else [])]
+            is_cj = bool(dev_rec.get("is_crown_jewel", False)) or ("domain-controller" in asset_tags)
+            crit = int(asset["criticality"]) if asset else (4 if is_cj else 3)
+            holds_pii = bool(asset["holds_personal_data"]) if asset else False
 
-        device_info = DeviceInfo(
-            id=dev_rec["id"],
-            hostname=dev_rec["hostname"],
-            os=DeviceOS(dev_rec["os"]),
-            tenant_id=tenant_id,
-        )
-        device_ctx = DeviceContext(
-            id=dev_rec["id"],
-            tenant_id=tenant_id,
-            hostname=dev_rec["hostname"],
-            os=DeviceOS(dev_rec["os"]),
-            device_type=DeviceType(dev_rec.get("device_type", "server")),
-            is_crown_jewel=is_cj,
-            criticality=crit,
-            holds_personal_data=holds_pii,
-            last_seen=dev_rec.get("last_seen"),
-            status="revoked" if dev_rec.get("revoked") else "online",
-        )
+            device_info = DeviceInfo(
+                id=dev_rec["id"],
+                hostname=dev_rec["hostname"],
+                os=DeviceOS(dev_rec["os"]),
+                tenant_id=tenant_id,
+            )
+            device_ctx = DeviceContext(
+                id=dev_rec["id"],
+                tenant_id=tenant_id,
+                hostname=dev_rec["hostname"],
+                os=DeviceOS(dev_rec["os"]),
+                device_type=DeviceType(dev_rec.get("device_type", "server")),
+                is_crown_jewel=is_cj,
+                criticality=crit,
+                holds_personal_data=holds_pii,
+                last_seen=dev_rec.get("last_seen"),
+                status="revoked" if dev_rec.get("revoked") else "online",
+            )
 
-        events, dead_letters = normalize_batch(records, device_info, source_tag, ingest_time=now)
+            events, dead_letters = normalize_batch(records, device_info, source_tag, ingest_time=now)
 
-        with engine_lock:
-            if manage_engine:
+            with engine_lock:
+                if manage_engine:
+                    try:
+                        current_ver = storage.rules_version
+                        if current_ver != synced_rules_version:
+                            active_engine.sync_rules(storage.list_rules())
+                            synced_rules_version = current_ver
+                    except (sqlite3.Error, StorageUnavailableError) as exc:
+                        raise AgentAPIError(
+                            status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "queue_unavailable",
+                            "Storage or queue is temporarily unavailable.",
+                        ) from exc
+
+                if storage.intel_version != synced_intel_version:
+                    active_intel.cache.clear()
+                    synced_intel_version = storage.intel_version
+
+                new_event_ids = [
+                    ev.event_id for ev in events if not active_engine.has_seen_event(ev.event_id)
+                ]
                 try:
-                    current_ver = storage.rules_version
-                    if current_ver != synced_rules_version:
-                        active_engine.sync_rules(storage.list_rules())
-                        synced_rules_version = current_ver
+                    results = active_engine.process_batch(
+                        events, device_contexts={device_info.id: device_ctx}
+                    )
                 except (sqlite3.Error, StorageUnavailableError) as exc:
+                    active_engine.discard_seen_event_ids(new_event_ids)
+                    raise AgentAPIError(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "queue_unavailable",
+                        "Storage or queue is temporarily unavailable.",
+                    ) from exc
+                alerts_by_id: dict[str, Alert] = {}
+                for res in results:
+                    for alert in res.alerts:
+                        alerts_by_id[alert.alert_id] = alert
+
+                dedup_events = [res.event for res in results if not res.deduplicated]
+                if dedup_events:
+                    ioc_alerts = active_intel.match_events(
+                        storage,
+                        dedup_events,
+                        device_context=device_ctx,
+                        now=now,
+                        existing_alerts=alerts_by_id,
+                    )
+                    for alert in ioc_alerts:
+                        alerts_by_id[alert.alert_id] = alert
+
+                asset_touch = (
+                    {
+                        "tenant_id": tenant_id,
+                        "hostname": dev_rec["hostname"],
+                        "os": str(dev_rec["os"]),
+                        "asset_type": dev_rec.get("device_type", "server"),
+                        "is_crown_jewel": bool(dev_rec.get("is_crown_jewel", False)),
+                    }
+                    if events
+                    else None
+                )
+
+                try:
+                    storage.persist_ingest_batch(
+                        events=events,
+                        alerts=list(alerts_by_id.values()),
+                        dead_letters=dead_letters,
+                        received_at=now,
+                        tenant_id=tenant_id,
+                        asset_touch=asset_touch,
+                    )
+                    if alerts_by_id:
+                        group_alerts_into_incidents(
+                            storage,
+                            list(alerts_by_id.values()),
+                            events=events,
+                            now=now,
+                        )
+                        if holds_pii:
+                            auto_flag_dpdp_breaches(
+                                storage,
+                                list(alerts_by_id.values()),
+                                tenant_id=tenant_id,
+                                hostname=dev_rec["hostname"],
+                                now=now,
+                            )
+                    if dedup_events:
+                        evaluate_baselines(
+                            storage,
+                            dedup_events,
+                            tenant_id=tenant_id,
+                            device_contexts={device_info.id: device_ctx},
+                            persist_alerts=True,
+                            now=now,
+                        )
+                    if opensearch is not None and events:
+                        opensearch.index_events(events)
+                except (sqlite3.Error, StorageUnavailableError) as exc:
+                    active_engine.discard_seen_event_ids(new_event_ids)
                     raise AgentAPIError(
                         status.HTTP_503_SERVICE_UNAVAILABLE,
                         "queue_unavailable",
                         "Storage or queue is temporarily unavailable.",
                     ) from exc
 
-            if storage.intel_version != synced_intel_version:
-                active_intel.cache.clear()
-                synced_intel_version = storage.intel_version
+            return {"accepted": len(events)}
 
-            new_event_ids = [
-                ev.event_id for ev in events if not active_engine.has_seen_event(ev.event_id)
-            ]
-            results = active_engine.process_batch(
-                events, device_contexts={device_info.id: device_ctx}
-            )
-            alerts_by_id: dict[str, Alert] = {}
-            for res in results:
-                for alert in res.alerts:
-                    alerts_by_id[alert.alert_id] = alert
-
-            dedup_events = [res.event for res in results if not res.deduplicated]
-            if dedup_events:
-                ioc_alerts = active_intel.match_events(
-                    storage,
-                    dedup_events,
-                    device_context=device_ctx,
-                    now=now,
-                    existing_alerts=alerts_by_id,
-                )
-                for alert in ioc_alerts:
-                    alerts_by_id[alert.alert_id] = alert
-
-            asset_touch = (
-                {
-                    "tenant_id": tenant_id,
-                    "hostname": dev_rec["hostname"],
-                    "os": str(dev_rec["os"]),
-                    "asset_type": dev_rec.get("device_type", "server"),
-                    "is_crown_jewel": bool(dev_rec.get("is_crown_jewel", False)),
-                }
-                if events
-                else None
-            )
-
-            try:
-                storage.persist_ingest_batch(
-                    events=events,
-                    alerts=list(alerts_by_id.values()),
-                    dead_letters=dead_letters,
-                    received_at=now,
-                    tenant_id=tenant_id,
-                    asset_touch=asset_touch,
-                )
-                if alerts_by_id:
-                    group_alerts_into_incidents(
-                        storage,
-                        list(alerts_by_id.values()),
-                        events=events,
-                        now=now,
-                    )
-                    if holds_pii:
-                        auto_flag_dpdp_breaches(
-                            storage,
-                            list(alerts_by_id.values()),
-                            tenant_id=tenant_id,
-                            hostname=dev_rec["hostname"],
-                            now=now,
-                        )
-                if dedup_events:
-                    evaluate_baselines(
-                        storage,
-                        dedup_events,
-                        tenant_id=tenant_id,
-                        device_contexts={device_info.id: device_ctx},
-                        persist_alerts=True,
-                        now=now,
-                    )
-                if opensearch is not None and events:
-                    opensearch.index_events(events)
-            except (sqlite3.Error, StorageUnavailableError) as exc:
-                active_engine.discard_seen_event_ids(new_event_ids)
-                raise AgentAPIError(
-                    status.HTTP_503_SERVICE_UNAVAILABLE,
-                    "queue_unavailable",
-                    "Storage or queue is temporarily unavailable.",
-                ) from exc
-
-        return {"accepted": len(events)}
+        return await run_in_threadpool(_process_and_persist)
 
     @router.post("/heartbeat", status_code=status.HTTP_202_ACCEPTED)
     async def heartbeat(request: Request) -> dict[str, str]:
@@ -551,13 +578,18 @@ def create_agent_app(
     opensearch: OpenSearchAdapter | None = None,
     rate_limit_max_requests: int = 1000,
     rate_limit_window_seconds: int = 60,
+    trust_client_cert_header: bool = False,
 ) -> FastAPI:
-    """Create the FastAPI application for the agent ingest/enrolment surface."""
+    """Create the FastAPI application for the agent ingest/enrolment surface.
+
+    Only set trust_client_cert_header behind a proxy that verifies client certificates.
+    """
     store = storage or Storage()
     authority = ca or InternalCA()
     app = FastAPI(title="Hybrid SIEM Agent API", version="1.0.0")
     app.state.storage = store
     app.state.ca = authority
+    app.state.trust_client_cert_header = trust_client_cert_header
 
     @app.exception_handler(AgentAPIError)
     async def _handle_api_error(request: Request, exc: AgentAPIError) -> JSONResponse:

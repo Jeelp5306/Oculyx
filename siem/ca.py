@@ -21,6 +21,7 @@ from siem.storage import Storage
 
 DEFAULT_CA_VALIDITY_DAYS = 3650
 DEFAULT_CLIENT_VALIDITY_DAYS = 90
+DEFAULT_SERVER_VALIDITY_DAYS = 397
 
 
 class CertificateError(ValueError):
@@ -280,6 +281,57 @@ class InternalCA:
             serial_number=str(cert.serial_number),
             expires_at=_format_utc_iso(cert.not_valid_after_utc),
         )
+
+    def issue_server_certificate(
+        self,
+        names: list[x509.GeneralName],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[bytes, bytes]:
+        """Issue a serverAuth-only certificate for the agent listener as (cert_pem, key_pem)."""
+        if not names:
+            raise ValueError("at least one server name is required")
+        issue_time = _normalize_utc(now) if now is not None else datetime.now(timezone.utc)
+        key = ec.generate_private_key(ec.SECP256R1())
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(
+                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Hybrid SIEM Agent Gateway")])
+            )
+            .issuer_name(self._ca_cert.subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(issue_time - timedelta(minutes=1))
+            .not_valid_after(issue_time + timedelta(days=DEFAULT_SERVER_VALIDITY_DAYS))
+            .add_extension(x509.SubjectAlternativeName(names), critical=False)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=False,
+                    crl_sign=False,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(self._ca_key.public_key()),
+                critical=False,
+            )
+            .sign(self._ca_key, _signing_hash(self._ca_key))
+        )
+        key_pem = key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        return cert.public_bytes(serialization.Encoding.PEM), key_pem
 
     def verify_client_cert(
         self,

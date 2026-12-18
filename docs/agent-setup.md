@@ -8,7 +8,10 @@ Replace `ingest.siem.example` with your server. Install only on devices you are 
 - Time sync (NTP) enabled.
 - Outbound HTTPS to the ingest server.
 - A one-time token from Devices, Add device.
-- The server's CA certificate, copied by a trusted route. Never skip certificate verification.
+- The server's CA certificate (`ca.crt` in its CA directory, `data/ca` by default), copied by a trusted route. Never skip certificate verification, and never copy `ca.key` or `server.key`.
+- The name or IP agents connect to must be in the server's certificate. The server's own hostname and addresses are included automatically; list any others (DNS names, NAT or Docker host addresses) in `SIEM_AGENT_HOSTNAMES`, comma separated, then restart the server.
+
+The standalone forwarder (`agents/forwarder`) does everything in sections 2 to 4 except the audit settings: `siem-forwarder -install -server "https://<server>:8443" "<TOKEN>"` enrols the device and sets it to start at boot. The steps below are for Fluent Bit.
 
 ## 2. Enrolment (Linux and macOS)
 Needs `curl`, `openssl`, `jq`. Run with `sudo sh enroll.sh TOKEN`, with `ca.crt` in the current folder.
@@ -18,7 +21,7 @@ Needs `curl`, `openssl`, `jq`. Run with `sudo sh enroll.sh TOKEN`, with `ca.crt`
 set -eu
 umask 077
 DIR=/etc/siem-agent
-HOST=ingest.siem.example
+HOST=ingest.siem.example:8443
 mkdir -p "$DIR"
 cp ca.crt "$DIR/ca.crt"
 openssl req -new -newkey rsa:3072 -nodes -subj "/CN=pending" \
@@ -78,7 +81,7 @@ pipeline:
     - name: http
       match: linux.journald
       host: ingest.siem.example
-      port: 443
+      port: 8443
       uri: /v1/ingest
       format: json
       json_date_format: iso8601
@@ -95,7 +98,7 @@ pipeline:
     - name: http
       match: linux.auditd
       host: ingest.siem.example
-      port: 443
+      port: 8443
       uri: /v1/ingest
       format: json
       json_date_format: iso8601
@@ -112,7 +115,7 @@ pipeline:
     - name: http
       match: heartbeat
       host: ingest.siem.example
-      port: 443
+      port: 8443
       uri: /v1/heartbeat
       format: json
       tls: on

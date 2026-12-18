@@ -24,7 +24,7 @@ pipeline:
     - name: http
       match: linux.journald
       host: ingest.siem.example
-      port: 443
+      port: 8443
       uri: /v1/ingest
       format: json
       json_date_format: iso8601
@@ -41,7 +41,7 @@ pipeline:
     - name: http
       match: linux.auditd
       host: ingest.siem.example
-      port: 443
+      port: 8443
       uri: /v1/ingest
       format: json
       json_date_format: iso8601
@@ -58,7 +58,7 @@ pipeline:
     - name: http
       match: heartbeat
       host: ingest.siem.example
-      port: 443
+      port: 8443
       uri: /v1/heartbeat
       format: json
       tls: on
