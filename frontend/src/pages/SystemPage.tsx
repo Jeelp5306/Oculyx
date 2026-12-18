@@ -155,7 +155,7 @@ function HealthTab({ refreshTick }: { refreshTick: number }) {
               {health.devices.by_status.Delayed ?? 0}, Offline {health.devices.by_status.Offline ?? 0})
             </dd>
             <dt>mTLS Enforcement</dt>
-            <dd>{health.ca_mtls.mtls_enforced ? 'Enforced' : 'Disabled'}</dd>
+            <dd>{health.ca_mtls.mtls_enforced ? 'Enforced' : 'Handled by reverse proxy'}</dd>
             <dt>Active Device Certs</dt>
             <dd className="mono">
               {health.ca_mtls.active_device_certs} ({health.ca_mtls.expiring_soon_certs} expiring

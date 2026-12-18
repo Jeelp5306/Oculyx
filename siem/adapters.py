@@ -321,10 +321,6 @@ class TopicProducer(Protocol):
     def publish(self, topic: str, key: str, value: dict[str, Any]) -> None: ...
 
 
-class TopicConsumer(Protocol):
-    def poll(self, topic: str, max_messages: int = 100) -> list[dict[str, Any]]: ...
-
-
 class InMemoryTopicBus:
     """Thread-safe in-memory Kafka/Redpanda topic bus for local/CI and worker tests."""
 
@@ -376,6 +372,8 @@ class PipelineWorker:
                 alerts=storage.list_alerts(),
                 seen_event_ids=storage.list_event_ids(),
             )
+        if self.engine.alert_loader is None:
+            self.engine.alert_loader = storage.get_alert
         self.opensearch = opensearch
         self.producer = producer
         self.kafka_config = kafka_config or KafkaConfig(brokers="in-memory")

@@ -9,7 +9,7 @@ import pyotp
 from fastapi.testclient import TestClient
 
 from siem.auth import UserRole, create_user
-from siem.server import create_app, main
+from siem.server import _resolve_default_ca_dir, _resolve_default_db_path, create_app, main
 from siem.storage import Storage
 
 
@@ -82,3 +82,23 @@ def test_server_create_admin_cli_creates_mssp_admin(tmp_path: Path, monkeypatch)
     user = storage.get_user("opsadmin")
     assert user is not None
     assert user["role"] == "mssp_admin"
+
+
+def test_frozen_server_discovers_parent_project_db_and_ca(tmp_path: Path, monkeypatch) -> None:
+    repo_dir = tmp_path / "repo"
+    dist_dir = repo_dir / "dist"
+    ca_dir = repo_dir / "data" / "ca"
+    dist_dir.mkdir(parents=True)
+    ca_dir.mkdir(parents=True)
+    root_db = repo_dir / "siem.db"
+    root_db.write_bytes(b"")
+
+    monkeypatch.delenv("SIEM_DB_PATH", raising=False)
+    monkeypatch.delenv("SIEM_CA_DIR", raising=False)
+    monkeypatch.chdir(dist_dir)
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", str(dist_dir / "oculyx-siem.exe"))
+
+    resolved_db = _resolve_default_db_path()
+    assert Path(resolved_db).resolve() == root_db.resolve()
+    assert Path(_resolve_default_ca_dir(resolved_db)).resolve() == ca_dir.resolve()

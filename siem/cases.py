@@ -9,7 +9,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from siem.schema import _format_utc_iso, _normalize_utc
+from siem.schema import _format_utc_iso, _normalize_utc, _utc_now
 from siem.storage import Storage
 
 CASE_STATUSES = frozenset({"open", "investigating", "contained", "resolved", "closed"})
@@ -32,10 +32,6 @@ class CaseError(RuntimeError):
 
 class CaseValidationError(CaseError):
     """Raised when case input, status transition, or report parameters are invalid."""
-
-
-def _utc_now(now: datetime | None = None) -> datetime:
-    return _normalize_utc(now) if now is not None else datetime.now(timezone.utc)
 
 
 def calculate_sla_due(severity: str, created_at: datetime) -> tuple[int, datetime]:
@@ -134,6 +130,10 @@ def _apply_exclusion_to_rule(
     rule = storage.get_rule(rule_id, tenant_id=tenant_id)
     if rule is None:
         return False
+    if rule.tenant_id != tenant_id:
+        raise CaseValidationError(
+            f"Rule '{rule_id}' is shared by all tenants; its exclusions can't be changed from this case."
+        )
     entry = {
         "field": str(suggestion["field"]),
         "value": str(suggestion["value"]),

@@ -71,7 +71,7 @@ def test_t01_enroll_reuse_expired_renew_and_revoke_preserves_history(tmp_path: P
     now = [datetime(2026, 12, 8, 8, 0, 0, tzinfo=timezone.utc)]
     storage = Storage(tmp_path / "siem.db")
     ca = InternalCA(ca_dir=tmp_path / "ca", now=now[0])
-    app = create_agent_app(storage, ca, clock=lambda: now[0])
+    app = create_agent_app(storage, ca, clock=lambda: now[0], trust_client_cert_header=True)
     client = TestClient(app)
 
     # 1. Create single-use 1h enrolment token (stored only as SHA-256 hash)
@@ -179,7 +179,7 @@ def test_t01_enroll_reuse_expired_renew_and_revoke_preserves_history(tmp_path: P
 def test_s03_csr_subject_and_san_ignored_and_cert_identity_enforced() -> None:
     storage = Storage(":memory:")
     ca = InternalCA()
-    app = create_agent_app(storage, ca)
+    app = create_agent_app(storage, ca, trust_client_cert_header=True)
     client = TestClient(app)
 
     # CSR tries to impersonate CN=victim with SAN=victim.internal and O=EvilCorp
@@ -237,7 +237,7 @@ def test_storage_seeding_ca_persistence_and_invalid_csr(tmp_path: Path) -> None:
     assert rule_ids == {f"R00{i}" for i in range(1, 9)}
 
     # Invalid CSR does not consume a valid token
-    app = create_agent_app(s1, ca1)
+    app = create_agent_app(s1, ca1, trust_client_cert_header=True)
     client = TestClient(app)
     token, _ = s1.create_enrolment_token()
     _, tampered_csr = _make_csr("pending", tamper_signature=True)

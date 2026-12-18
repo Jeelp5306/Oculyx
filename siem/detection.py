@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
@@ -699,7 +699,15 @@ class DetectionEngine:
         self,
         rules: Iterable[Rule] | None = None,
         suppressions: Iterable[SuppressionRule] | None = None,
+        *,
+        alert_loader: Callable[[str], Alert | None] | None = None,
+        event_exists_checker: Callable[[str], bool] | None = None,
+        max_seen_event_ids: int = 100_000,
     ) -> None:
+        # Returns the stored copy of an alert, so triage done outside the engine is respected.
+        self.alert_loader = alert_loader
+        self._event_exists_checker = event_exists_checker
+        self._max_seen_event_ids = max(1, int(max_seen_event_ids))
         self._rules: dict[str, Rule] = {}
         self._compiled_custom: dict[str, Callable[[NormalizedEvent], bool]] = {}
         for rule in rules if rules is not None else builtin_rules():
@@ -708,6 +716,7 @@ class DetectionEngine:
         self._suppressions: list[SuppressionRule] = list(suppressions or [])
         self._devices: dict[str, DeviceContext] = {}
         self._seen_event_ids: set[str] = set()
+        self._seen_order: deque[str] = deque()
         # (rule_id, group_key) -> sorted list of (event_time, event_id)
         self._windows: dict[tuple[str, str], list[tuple[datetime, str]]] = defaultdict(list)
         # (tenant_id, device_id, user_lower) -> latest event_time when R002 fired
@@ -732,9 +741,6 @@ class DetectionEngine:
     def register_device(self, device: DeviceContext) -> None:
         self._devices[device.id] = device
 
-    def add_suppression(self, suppression: SuppressionRule) -> None:
-        self._suppressions.append(suppression)
-
     def upsert_rule(self, rule: Rule) -> None:
         if not rule.builtin and rule.condition.strip():
             self._compiled_custom[rule.id] = _compile_condition(rule.condition)
@@ -753,8 +759,9 @@ class DetectionEngine:
         alerts: Iterable[Alert] = (),
         seen_event_ids: Iterable[str] = (),
     ) -> None:
-        """Hydrate seen event IDs and existing alerts from persistent storage."""
-        self._seen_event_ids.update(seen_event_ids)
+        """Hydrate bounded seen event IDs and existing alerts from persistent storage."""
+        for eid in seen_event_ids:
+            self._record_seen_event_id(eid)
         for alert in alerts:
             self._alerts[alert.alert_id] = alert
             key = (alert.tenant_id, alert.rule_id, alert.group_key)
@@ -763,8 +770,19 @@ class DetectionEngine:
             if prev is None or alert.last_seen >= prev.last_seen:
                 self._latest_alert_by_key[key] = alert.alert_id
 
+    def _record_seen_event_id(self, event_id: str) -> None:
+        if event_id in self._seen_event_ids:
+            return
+        while len(self._seen_event_ids) >= self._max_seen_event_ids and self._seen_order:
+            oldest = self._seen_order.popleft()
+            self._seen_event_ids.discard(oldest)
+        self._seen_order.append(event_id)
+        self._seen_event_ids.add(event_id)
+
     def has_seen_event(self, event_id: str) -> bool:
-        return event_id in self._seen_event_ids
+        if event_id in self._seen_event_ids:
+            return True
+        return bool(self._event_exists_checker and self._event_exists_checker(event_id))
 
     def discard_seen_event_ids(self, event_ids: Iterable[str]) -> None:
         self._seen_event_ids.difference_update(event_ids)
@@ -848,6 +866,17 @@ class DetectionEngine:
                     return [eid for _, eid in slice_entries]
         return None
 
+    def _refresh_triage(self, alert: Alert) -> None:
+        """Copy analyst-owned fields from the stored alert onto the in-memory one."""
+        stored = self.alert_loader(alert.alert_id) if self.alert_loader is not None else None
+        if stored is None:
+            return
+        alert.status = stored.status
+        alert.assignee = stored.assignee
+        alert.reason = stored.reason
+        alert.version = stored.version
+        alert.history = stored.history
+
     def _upsert_alert(
         self,
         *,
@@ -866,6 +895,8 @@ class DetectionEngine:
         key = (tenant_id, rule.id, group_key)
         existing_id = self._latest_alert_by_key.get(key)
         existing = self._alerts.get(existing_id) if existing_id else None
+        if existing is not None:
+            self._refresh_triage(existing)
 
         can_group = (
             existing is not None
@@ -940,9 +971,9 @@ class DetectionEngine:
         is_crown_jewel: bool | None = None,
     ) -> DetectionResult:
         """Evaluate all active/testing rules against one normalized event."""
-        if event.event_id in self._seen_event_ids:
+        if self.has_seen_event(event.event_id):
             return DetectionResult(event=event, alerts=[], deduplicated=True)
-        self._seen_event_ids.add(event.event_id)
+        self._record_seen_event_id(event.event_id)
 
         tenant_id = event.tenant_id or (event.device.tenant_id if event.device else "default")
         ctx = device_context or self._devices.get(event.device.id)

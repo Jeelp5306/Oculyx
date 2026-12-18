@@ -350,7 +350,7 @@ def test_account_lockout_after_5_failed_logins_and_mfa_expiry() -> None:
 def test_surface_separation_between_dashboard_and_agent_apps() -> None:
     storage, now, dash_client, users = _setup_app()
     ca = InternalCA(now=now[0])
-    agent_app = create_agent_app(storage, ca, clock=lambda: now[0])
+    agent_app = create_agent_app(storage, ca, clock=lambda: now[0], trust_client_cert_header=True)
     agent_client = TestClient(agent_app)
 
     # Create valid client cert for a device.

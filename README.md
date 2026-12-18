@@ -41,6 +41,15 @@ cd ..
 uv run python -m siem.server
 ```
 
+## Build the Windows Server Executable
+
+```powershell
+cd frontend; npm run build; cd ..
+uv run pyinstaller --noconfirm --clean --onefile --console --name oculyx-siem --collect-submodules siem --collect-submodules uvicorn --add-data "$PWD/frontend/dist;frontend/dist" --paths "$PWD" --specpath build siem/server.py
+```
+
+The result is `dist/oculyx-siem.exe`.
+
 ## Docker Compose Stack
 
 ```powershell
@@ -53,7 +62,29 @@ docker compose up --build
 
 Services: `backend` (`:8000` dashboard, `:8443` agent ingest), `frontend` (`:5173`), `opensearch`, `redpanda` (Kafka-compatible), and `postgres`. When `SIEM_OPENSEARCH_URL` is unset, the backend defaults to zero-dependency SQLite (`SIEM_DB_PATH`, `:memory:` in tests).
 
+## Agent TLS
+
+The agent port (`8443`) only speaks TLS. On first start the server issues its own certificate from the internal CA, renews it automatically, and identifies each device by the client certificate verified in the TLS handshake. The dashboard port (`8000`) is plain HTTP; put an HTTPS reverse proxy in front of it outside local testing.
+
+| Variable | Purpose |
+|---|---|
+| `SIEM_AGENT_HOSTNAMES` | Extra comma-separated names/IPs agents use to reach the server. Required when the server cannot see them itself, such as in Docker. |
+| `SIEM_AGENT_PUBLIC_URL` | Agent URL shown in the setup wizard, if it is not `https://<dashboard host>:<agent port>`. |
+| `SIEM_AGENT_TLS=proxy` | A reverse proxy terminates mTLS instead. The agent port becomes plain HTTP on `127.0.0.1` (change with `SIEM_AGENT_HOST`) and trusts `X-Client-Cert`. The proxy must verify client certificates and always overwrite that header, and nothing else may reach the port. |
+
+Copy `ca.crt` from the CA directory (`data/ca`) to each agent. Never copy the `.key` files.
+
 ## Agent Setup
+
+**Standalone forwarder (`agents/forwarder`, recommended).** One binary for Windows and Linux. With `ca.crt` next to it, run as administrator/root:
+
+```text
+siem-forwarder -install -server "https://<server name>:8443,https://<server IP>:8443" "<ONE_TIME_TOKEN>"
+```
+
+This enrols the device and installs a service (Windows service, systemd, or OpenRC) that starts at boot, restarts after failures, and reconnects after outages. Use `-status` to check it and `-uninstall` to remove it. If a device was revoked, run `-install "<NEW_TOKEN>"` to bring it back. The SIEM server's own address should be stable: use its name, or reserve its IP in your router.
+
+**Fluent Bit (alternative).**
 - **Linux:** Copy `agents/linux/siem.rules` to `/etc/audit/rules.d/siem.rules`, run `sudo augenrules --load`, enrol with `sudo sh agents/linux/enroll.sh`, and run Fluent Bit with `agents/linux/fluent-bit.yaml`.
 - **Windows:** Run `agents/windows/enroll.ps1` from an elevated PowerShell prompt to enable audit policies/command-line logging and enrol `C:\ProgramData\siem-agent\`, then run Fluent Bit with `agents/windows/fluent-bit.yaml`.
 

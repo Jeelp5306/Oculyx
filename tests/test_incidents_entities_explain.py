@@ -88,7 +88,7 @@ def _setup(
 ) -> tuple[Storage, InternalCA, TestClient, TestClient]:
     storage = Storage(":memory:")
     ca = InternalCA(now=now)
-    agent_app = create_agent_app(storage, ca, clock=lambda: now)
+    agent_app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     dash_app = create_dashboard_app(storage, clock=lambda: now, llm_client=llm_client)
     return (
         storage,

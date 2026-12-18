@@ -496,7 +496,7 @@ def test_t11_and_s02_event_search_filters_cursor_pagination_and_plain_text_q() -
 def test_t12_device_tokens_device_health_and_silent_device_alert() -> None:
     storage, now, client, users = _setup_env()
     ca = InternalCA(now=now[0])
-    agent_client = TestClient(create_agent_app(storage, ca, clock=lambda: now[0]))
+    agent_client = TestClient(create_agent_app(storage, ca, clock=lambda: now[0], trust_client_cert_header=True))
 
     # Non-admins cannot mint enrolment tokens.
     analyst_headers = _login(client, users["analyst1"], now[0])

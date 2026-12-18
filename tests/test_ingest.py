@@ -62,7 +62,7 @@ def test_ingest_and_heartbeat_require_valid_non_revoked_cert() -> None:
     now = datetime(2026, 12, 8, 9, 0, 0, tzinfo=timezone.utc)
     storage = Storage(":memory:")
     ca = InternalCA(now=now)
-    app = create_agent_app(storage, ca, clock=lambda: now)
+    app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     client = TestClient(app)
 
     device_id, cert_hdr = _enroll_device(
@@ -113,7 +113,7 @@ def test_s03_ingest_binds_device_from_cert_and_flags_host_mismatch() -> None:
     now = datetime(2026, 12, 8, 9, 5, 0, tzinfo=timezone.utc)
     storage = Storage(":memory:")
     ca = InternalCA(now=now)
-    app = create_agent_app(storage, ca, clock=lambda: now)
+    app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     client = TestClient(app)
 
     dev_a, cert_a = _enroll_device(
@@ -167,7 +167,7 @@ def test_s04_rejects_oversized_compressed_and_gzip_bomb_payloads() -> None:
     now = datetime(2026, 12, 8, 9, 10, 0, tzinfo=timezone.utc)
     storage = Storage(":memory:")
     ca = InternalCA(now=now)
-    app = create_agent_app(storage, ca, clock=lambda: now)
+    app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     client = TestClient(app)
 
     _, cert_hdr = _enroll_device(
@@ -224,7 +224,7 @@ def test_ingest_validation_errors() -> None:
     now = datetime(2026, 12, 8, 9, 15, 0, tzinfo=timezone.utc)
     storage = Storage(":memory:")
     ca = InternalCA(now=now)
-    app = create_agent_app(storage, ca, clock=lambda: now)
+    app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     client = TestClient(app)
 
     _, cert_hdr = _enroll_device(
@@ -298,7 +298,7 @@ def test_t05_deduplication_and_custom_persisted_rule(tmp_path: Path) -> None:
     )
     storage.upsert_rule(custom_rule, now=now)
 
-    app = create_agent_app(storage, ca, clock=lambda: now)
+    app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     client = TestClient(app)
     dev_id, cert_hdr = _enroll_device(
         client, storage, hostname="win-dc01", os_name=DeviceOS.WINDOWS, now=now
@@ -336,7 +336,7 @@ def test_t05_deduplication_and_custom_persisted_rule(tmp_path: Path) -> None:
     assert alerts["C001"].count == 1
 
     # T-05 retry of identical batch (even across simulated server restart) must not duplicate events or inflate alerts
-    app2 = create_agent_app(storage, ca, clock=lambda: now)
+    app2 = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     client2 = TestClient(app2)
     retry = client2.post(
         "/v1/ingest",
@@ -356,7 +356,7 @@ def test_t06_malformed_record_routed_to_dlq_and_returns_202() -> None:
     now = datetime(2026, 12, 8, 9, 25, 0, tzinfo=timezone.utc)
     storage = Storage(":memory:")
     ca = InternalCA(now=now)
-    app = create_agent_app(storage, ca, clock=lambda: now)
+    app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     client = TestClient(app)
 
     dev_id, cert_hdr = _enroll_device(
@@ -400,6 +400,7 @@ def test_rate_limiting_returns_429_with_retry_after() -> None:
         clock=lambda: now[0],
         rate_limit_max_requests=2,
         rate_limit_window_seconds=60,
+        trust_client_cert_header=True,
     )
     client = TestClient(app)
 
@@ -426,7 +427,7 @@ def test_storage_unavailable_returns_503_and_allows_clean_retry(monkeypatch: Any
     now = datetime(2026, 12, 8, 9, 35, 0, tzinfo=timezone.utc)
     storage = Storage(":memory:")
     ca = InternalCA(now=now)
-    app = create_agent_app(storage, ca, clock=lambda: now)
+    app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
     client = TestClient(app)
 
     dev_id, cert_hdr = _enroll_device(
@@ -486,7 +487,7 @@ def test_heartbeat_updates_last_seen_and_agent_version() -> None:
     now = [datetime(2026, 12, 8, 9, 40, 0, tzinfo=timezone.utc)]
     storage = Storage(":memory:")
     ca = InternalCA(now=now[0])
-    app = create_agent_app(storage, ca, clock=lambda: now[0])
+    app = create_agent_app(storage, ca, clock=lambda: now[0], trust_client_cert_header=True)
     client = TestClient(app)
 
     dev_id, cert_hdr = _enroll_device(
@@ -522,4 +523,36 @@ def test_heartbeat_updates_last_seen_and_agent_version() -> None:
     assert dev2 is not None
     assert dev2["last_seen"] == "2026-12-08T09:42:00Z"
     assert dev2["agent_version"] == "1.2.3"
+    storage.close()
+
+
+def test_ingest_accepts_android_security_source() -> None:
+    now = datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)
+    storage = Storage(":memory:")
+    ca = InternalCA(now=now)
+    app = create_agent_app(storage, ca, clock=lambda: now, trust_client_cert_header=True)
+    client = TestClient(app)
+
+    dev_id, cert_hdr = _enroll_device(
+        client, storage, hostname="android-01", os_name=DeviceOS.ANDROID, now=now
+    )
+    res = client.post(
+        "/v1/ingest",
+        headers={"X-Client-Cert": cert_hdr, "X-SIEM-Source": "android.security"},
+        json=[
+            {
+                "id": 42,
+                "date": now.isoformat(),
+                "tag": "TAG_KEYGUARD_DISMISS_AUTH_ATTEMPT",
+                "result": 0,
+                "message": "Keyguard unlock failed",
+            }
+        ],
+    )
+    assert res.status_code == 202
+    assert res.json() == {"accepted": 1}
+    events = storage.list_events(device_id=dev_id)
+    assert len(events) == 1
+    assert events[0].device.os == DeviceOS.ANDROID
+    assert events[0].event_code == "TAG_KEYGUARD_DISMISS_AUTH_ATTEMPT"
     storage.close()

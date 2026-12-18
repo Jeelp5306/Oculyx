@@ -1,120 +1,190 @@
-/* Oculyx Design System Tokens — Warm Obsidian Dark (Default) & Warm Paper Light
- * Warm flat palette with 1px borders, 4px spacing grid, 6px corner radius.
+/* Oculyx Design System Tokens — Four Themes (Variables Only)
+ * Themes: obsidian (default dark), ivory (light), graphite (neutral dark), espresso (warm dark).
+ * Flat surfaces, 1px borders, 4px spacing grid, 6px corner radius.
+ * Hard rules: no purple, no blue, no hues 190-330deg, no gradients, no glow.
  */
 
-:root {
-  --bg: #141311;
-  --panel: #1D1B18;
-  --panel-2: #26231F;
-  --panel-alt: #26231F;
-  --border: #36322C;
-  --text: #F3F0EA;
-  --muted: #A39E93;
-  --accent: #F3F0EA;
-  --accent-text: #141311;
-  --focus: #F3F0EA;
+:root,
+:root[data-theme='obsidian'] {
+  color-scheme: dark;
+  --bg: #0E0D0B;
+  --panel: #171512;
+  --panel-2: #1F1C18;
+  --panel-alt: #1F1C18;
+  --border: #2E2A24;
+  --text: #F2EDE3;
+  --muted: #A39C8F;
+  --accent: #C9A24B;
+  --on-accent: #14110C;
+  --focus: #C9A24B;
 
-  /* Severities (canonical colors + >=4.5:1 WCAG AA text lightness where needed) */
+  /* Fixed Severity Colours (identical in every theme) */
   --critical: #EF4444;
-  --critical-text: #F87171;
   --high: #F97316;
-  --high-text: #F97316;
   --medium: #EAB308;
-  --medium-text: #EAB308;
   --low: #7FA88B;
+
+  /* Accessible text tokens (>=4.5:1 WCAG AA on --panel/--bg) */
+  --critical-text: #EF4444;
+  --high-text: #F97316;
+  --medium-text: #EAB308;
   --low-text: #7FA88B;
 
-  /* Device status */
+  /* Fixed Device Status Colours */
   --online: #4CAF6A;
-  --online-text: #4CAF6A;
   --delayed: #EAB308;
-  --delayed-text: #EAB308;
   --offline: #EF4444;
-  --offline-text: #F87171;
   --revoked: #8A857A;
-  --revoked-text: #A39E93;
 
-  /* Non-severity chart series */
-  --chart-cream: #F3F0EA;
-  --chart-grey: #A39E93;
+  --online-text: #4CAF6A;
+  --delayed-text: #EAB308;
+  --offline-text: #EF4444;
+  --revoked-text: #A39C8F;
+
+  /* Non-severity Chart Series (never uses --accent) */
+  --chart-cream: #F2EDE3;
+  --chart-grey: #A39C8F;
   --chart-terracotta: #C8643C;
   --chart-olive: #8A9A3B;
 
-  /* Warm flat tints (no blue/purple/cool-grey) */
-  --hover-bg: #26231F;
-  --active-bg: #2E2A24;
-  --active-border: #6B665C;
-  --backdrop: rgba(20, 19, 17, 0.78);
-  --stale-bg: #2B2413;
-  --stale-border: #854D0E;
-  --stale-text: #FACC15;
-  --danger-bg: #2C1615;
-  --danger-border: #991B1B;
-  --live-bg: #17271B;
-  --live-border: #2F5E3F;
-  --live-text: #7FA88B;
+  /* Flat Semantic Tokens (composed strictly from approved tokens) */
+  --hover-bg: var(--panel-2);
+  --active-bg: var(--panel-2);
+  --active-border: var(--muted);
+  --backdrop: rgba(14, 13, 11, 0.76);
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --stale-bg: var(--panel-2);
+  --stale-border: var(--delayed);
+  --stale-text: var(--delayed-text);
+  --danger-bg: var(--panel-2);
+  --danger-border: var(--critical);
+  --live-bg: var(--panel-2);
+  --live-border: var(--online);
+  --live-text: var(--online-text);
 
+  /* Typography */
   --font-ui: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
+  /* 4px Spacing Grid & 6px Radius */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 20px;
   --sp-6: 24px;
-  --sp-8: 32px;
   --radius: 6px;
+
+  /* Motion */
+  --ease-calm: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-:root[data-theme='light'] {
-  --bg: #FAF8F4;
+:root[data-theme='ivory'] {
+  color-scheme: light;
+  --bg: #F8F5EF;
   --panel: #FFFFFF;
-  --panel-2: #F1EEE8;
-  --panel-alt: #F1EEE8;
-  --border: #D9D4CA;
-  --text: #1A1815;
-  --muted: #6B665C;
-  --accent: #1A1815;
-  --accent-text: #FAF8F4;
-  --focus: #1A1815;
+  --panel-2: #F0ECE4;
+  --panel-alt: #F0ECE4;
+  --border: #DAD3C7;
+  --text: #1C1A17;
+  --muted: #6B655A;
+  --accent: #8A6A2F;
+  --on-accent: #FFFFFF;
+  --focus: #8A6A2F;
 
-  /* Severities stay anchored; text lightness darkened within same hue for >=4.5:1 AA contrast on #FFFFFF/#F1EEE8 */
-  --critical: #EF4444;
-  --critical-text: #B91C1C;
-  --high: #F97316;
-  --high-text: #9A3412;
-  --medium: #EAB308;
-  --medium-text: #854D0E;
-  --low: #7FA88B;
-  --low-text: #2F5E3F;
+  /* Fixed severity & status swatches remain identical; label text uses #1C1A17 / #6B655A for >=4.5:1 AA on #FFFFFF/#F0ECE4 */
+  --critical-text: #1C1A17;
+  --high-text: #1C1A17;
+  --medium-text: #1C1A17;
+  --low-text: #1C1A17;
 
-  --online: #4CAF6A;
-  --online-text: #1F6637;
-  --delayed: #EAB308;
-  --delayed-text: #854D0E;
-  --offline: #EF4444;
-  --offline-text: #B91C1C;
-  --revoked: #8A857A;
-  --revoked-text: #6B665C;
+  --online-text: #1C1A17;
+  --delayed-text: #1C1A17;
+  --offline-text: #1C1A17;
+  --revoked-text: #6B655A;
 
-  --chart-cream: #1A1815;
-  --chart-grey: #6B665C;
+  --chart-cream: #1C1A17;
+  --chart-grey: #6B655A;
   --chart-terracotta: #C8643C;
-  --chart-olive: #687628;
+  --chart-olive: #8A9A3B;
 
-  --hover-bg: #F1EEE8;
-  --active-bg: #E7E2D8;
-  --active-border: #8A857A;
-  --backdrop: rgba(26, 24, 21, 0.56);
-  --stale-bg: #FEF6E0;
-  --stale-border: #B45309;
-  --stale-text: #854D0E;
-  --danger-bg: #FDECEB;
-  --danger-border: #B91C1C;
-  --live-bg: #EDF5EF;
-  --live-border: #2F5E3F;
-  --live-text: #1F6637;
+  --hover-bg: var(--panel-2);
+  --active-bg: var(--panel-2);
+  --active-border: var(--muted);
+  --backdrop: rgba(28, 26, 23, 0.48);
+  --shadow-float: 0 8px 24px rgba(28, 26, 23, 0.12);
+  --stale-bg: var(--panel-2);
+  --stale-border: var(--delayed);
+  --stale-text: var(--text);
+  --danger-bg: var(--panel-2);
+  --danger-border: var(--critical);
+  --live-bg: var(--panel-2);
+  --live-border: var(--online);
+  --live-text: var(--text);
+}
+
+:root[data-theme='graphite'] {
+  color-scheme: dark;
+  --bg: #121212;
+  --panel: #1B1B1A;
+  --panel-2: #242423;
+  --panel-alt: #242423;
+  --border: #343432;
+  --text: #EEECE8;
+  --muted: #9D9A93;
+  --accent: #D6D3CB;
+  --on-accent: #121212;
+  --focus: #D6D3CB;
+
+  --critical-text: #EF4444;
+  --high-text: #F97316;
+  --medium-text: #EAB308;
+  --low-text: #7FA88B;
+
+  --online-text: #4CAF6A;
+  --delayed-text: #EAB308;
+  --offline-text: #EF4444;
+  --revoked-text: #9D9A93;
+
+  --chart-cream: #EEECE8;
+  --chart-grey: #9D9A93;
+  --chart-terracotta: #C8643C;
+  --chart-olive: #8A9A3B;
+
+  --backdrop: rgba(18, 18, 18, 0.76);
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+
+:root[data-theme='espresso'] {
+  color-scheme: dark;
+  --bg: #14100D;
+  --panel: #1D1814;
+  --panel-2: #26201A;
+  --panel-alt: #26201A;
+  --border: #38302A;
+  --text: #F0E8DD;
+  --muted: #A89C8B;
+  --accent: #B8845A;
+  --on-accent: #14100D;
+  --focus: #B8845A;
+
+  --critical-text: #EF4444;
+  --high-text: #F97316;
+  --medium-text: #EAB308;
+  --low-text: #7FA88B;
+
+  --online-text: #4CAF6A;
+  --delayed-text: #EAB308;
+  --offline-text: #EF4444;
+  --revoked-text: #A89C8B;
+
+  --chart-cream: #F0E8DD;
+  --chart-grey: #A89C8B;
+  --chart-terracotta: #C8643C;
+  --chart-olive: #8A9A3B;
+
+  --backdrop: rgba(20, 16, 13, 0.76);
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.44);
 }
 
 :root[data-density='compact'] {

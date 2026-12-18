@@ -9,10 +9,12 @@ import io
 import ipaddress
 import os
 import re
+import secrets
 import threading
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -31,6 +33,8 @@ from siem.storage import Storage
 
 SUPPORTED_PROVIDERS = frozenset({"abuseipdb", "otx", "virustotal", "misp"})
 _FALLBACK_FERNET_KEY = Fernet.generate_key()
+_SECRET_FILE_LOCK = threading.Lock()
+_PERSISTENT_SECRET_DIR: Path | None = None
 
 _STIX_PATTERN_RE = re.compile(
     r"\[\s*(?P<obj>[a-z0-9_-]+):(?P<attr>[a-z0-9_.'-]+)\s*=\s*['\"](?P<val>[^'\"]+)['\"]\s*\]",
@@ -68,8 +72,58 @@ _DEFAULT_PREFIX_GEO: tuple[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, 
 )
 
 
+def configure_persistent_secret_dir(directory: str | Path | None) -> None:
+    """Set the directory where .siem_secret.key is stored when env keys are unset."""
+    global _PERSISTENT_SECRET_DIR
+    if directory is None:
+        _PERSISTENT_SECRET_DIR = None
+        return
+    _PERSISTENT_SECRET_DIR = Path(directory)
+
+
+def _secret_file_path() -> Path | None:
+    explicit = os.environ.get("SIEM_SECRET_KEY_FILE", "").strip()
+    if explicit:
+        return Path(explicit)
+    if _PERSISTENT_SECRET_DIR is not None:
+        return _PERSISTENT_SECRET_DIR / ".siem_secret.key"
+    db_path = os.environ.get("SIEM_DB_PATH", "").strip()
+    if db_path and db_path != ":memory:" and not db_path.startswith("file:"):
+        return Path(db_path).resolve().parent / ".siem_secret.key"
+    return None
+
+
+def get_secret_material(preferred_env: str | None = None) -> str | None:
+    """Return configured secret key from env, or a persistent 0600 key file if disk-backed."""
+    if preferred_env:
+        val = os.environ.get(preferred_env)
+        if val:
+            return val
+    raw = os.environ.get("SIEM_INTEL_KEY") or os.environ.get("SIEM_SECRET_KEY")
+    if raw:
+        return raw
+    secret_path = _secret_file_path()
+    if secret_path is None:
+        return None
+    with _SECRET_FILE_LOCK:
+        if secret_path.is_file():
+            existing = secret_path.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+        secret_path.parent.mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_urlsafe(32)
+        secret_path.unlink(missing_ok=True)
+        with open(
+            os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+            "w",
+            encoding="utf-8",
+        ) as fh:
+            fh.write(generated)
+        return generated
+
+
 def _get_fernet() -> Fernet:
-    raw_secret = os.environ.get("SIEM_INTEL_KEY") or os.environ.get("SIEM_SECRET_KEY")
+    raw_secret = get_secret_material()
     if raw_secret:
         digest = hashlib.sha256(raw_secret.encode("utf-8")).digest()
         return Fernet(base64.urlsafe_b64encode(digest))
@@ -138,11 +192,6 @@ class TTLCache:
         key = (tenant_id, indicator_type, indicator)
         with self._lock:
             self._entries[key] = (time.monotonic() + ttl, value)
-
-    def invalidate_tenant(self, tenant_id: str) -> None:
-        with self._lock:
-            for k in [k for k in self._entries if k[0] == tenant_id]:
-                self._entries.pop(k, None)
 
     def clear(self) -> None:
         with self._lock:

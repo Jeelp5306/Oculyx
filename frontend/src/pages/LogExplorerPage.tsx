@@ -1,7 +1,8 @@
-import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api/client';
 import { EntityLink } from '../components/EntityLink';
-import { SeverityBadge, SeverityIcon } from '../components/SeverityBadge';
+import { SeverityBadge } from '../components/SeverityBadge';
+import { SeverityTabs } from '../components/SeverityTabs';
 import { EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
 import { Timestamp } from '../components/Timestamp';
 import type {
@@ -22,8 +23,6 @@ import {
   computeTimeRange,
   explainSeverity,
   formatNumber,
-  SEVERITY_LABEL,
-  SEVERITY_ORDER,
   triggerBlobDownload,
 } from '../utils/format';
 import { useListNavigation } from '../utils/useListNavigation';
@@ -117,6 +116,8 @@ export function LogExplorerPage({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [newEventIds, setNewEventIds] = useState<Set<string>>(() => new Set());
+  const seenEventIdsRef = useRef<Set<string> | null>(null);
 
   // NL + DSL search state
   const [nlText, setNlText] = useState('');
@@ -176,6 +177,18 @@ export function LogExplorerPage({
           limit: 50,
           cursor,
         });
+        if (seenEventIdsRef.current === null) {
+          seenEventIdsRef.current = new Set(res.items.map((ev) => ev.event_id));
+        } else if (!append) {
+          const added = new Set<string>();
+          for (const ev of res.items) {
+            if (!seenEventIdsRef.current.has(ev.event_id)) {
+              added.add(ev.event_id);
+              seenEventIdsRef.current.add(ev.event_id);
+            }
+          }
+          setNewEventIds(added);
+        }
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         setNextCursor(res.next_cursor);
       } catch (err) {
@@ -688,42 +701,15 @@ export function LogExplorerPage({
         </section>
       ) : null}
 
-      <div className="sev-tabs" role="tablist" aria-label="Filter logs by severity">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filters.severity === ''}
-          className={`sev-tab ${filters.severity === '' ? 'sev-tab-active' : ''}`}
-          onClick={() => {
-            setDslMode(false);
-            onFiltersChange({ ...filters, severity: '' });
-          }}
-        >
-          <span>All</span>
-          {totalCount !== null ? <span className="tab-count">{formatNumber(totalCount)}</span> : null}
-        </button>
-        {SEVERITY_ORDER.map((sev) => (
-          <button
-            key={sev}
-            type="button"
-            role="tab"
-            aria-selected={filters.severity === sev}
-            className={`sev-tab ${filters.severity === sev ? 'sev-tab-active' : ''}`}
-            onClick={() => {
-              setDslMode(false);
-              onFiltersChange({ ...filters, severity: sev });
-            }}
-          >
-            <span className={`sev-${sev} tab-sev-label`}>
-              <SeverityIcon severity={sev} size={13} />
-              <span>{SEVERITY_LABEL[sev]}</span>
-            </span>
-            {severityCounts ? (
-              <span className="tab-count">{formatNumber(severityCounts[sev] || 0)}</span>
-            ) : null}
-          </button>
-        ))}
-      </div>
+      <SeverityTabs
+        activeSeverity={filters.severity}
+        counts={severityCounts}
+        onSelect={(sev) => {
+          setDslMode(false);
+          onFiltersChange({ ...filters, severity: sev });
+        }}
+        ariaLabel="Filter logs by severity"
+      />
 
       <form onSubmit={handleApply} className="panel filter-bar" aria-label="Log filters">
         <div className="filter-grid">
@@ -871,7 +857,11 @@ export function LogExplorerPage({
                     return (
                       <Fragment key={ev.event_id}>
                         <tr
-                          className={`clickable-row ${idx === activeIndex ? 'row-selected' : ''}`}
+                          className={`clickable-row ${idx === activeIndex ? 'row-selected' : ''} ${
+                            newEventIds.has(ev.event_id)
+                              ? `row-new ${ev.severity === 'critical' ? 'row-new-critical' : ''}`
+                              : ''
+                          }`}
                           onClick={() => toggleExpand(ev.event_id)}
                         >
                           <td>

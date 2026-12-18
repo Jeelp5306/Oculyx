@@ -1,7 +1,14 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthUser, DensityMode, TenantRecord, ThemeMode, TimeRangeKey } from '../types';
 import { isMsspRole } from '../utils/format';
 import { Timestamp } from './Timestamp';
+
+const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; swatch: string }> = [
+  { id: 'obsidian', label: 'Obsidian', swatch: '#C9A24B' },
+  { id: 'ivory', label: 'Ivory', swatch: '#8A6A2F' },
+  { id: 'graphite', label: 'Graphite', swatch: '#D6D3CB' },
+  { id: 'espresso', label: 'Espresso', swatch: '#B8845A' },
+];
 
 export function TopBar({
   user,
@@ -15,7 +22,7 @@ export function TopBar({
   lastUpdated,
   isStale,
   theme,
-  onToggleTheme,
+  onSelectTheme,
   density,
   onToggleDensity,
   onOpenShortcuts,
@@ -35,7 +42,7 @@ export function TopBar({
   lastUpdated: string | null;
   isStale: boolean;
   theme: ThemeMode;
-  onToggleTheme: () => void;
+  onSelectTheme: (next: ThemeMode) => void;
   density: DensityMode;
   onToggleDensity: () => void;
   onOpenShortcuts: () => void;
@@ -45,6 +52,26 @@ export function TopBar({
   onLogout: () => void;
 }) {
   const [draftQuery, setDraftQuery] = useState(globalQuery);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onDocClick(e: MouseEvent) {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMenuOpen(false);
+    }
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
 
   function handleSearchSubmit(e: FormEvent) {
     e.preventDefault();
@@ -113,36 +140,6 @@ export function TopBar({
 
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onToggleTheme}
-            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-            title="Toggle Dark / Light theme"
-          >
-            {theme === 'dark' ? 'Light' : 'Dark'}
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onToggleDensity}
-            aria-label={`Switch to ${density === 'comfortable' ? 'compact' : 'comfortable'} density`}
-            title="Toggle Comfortable / Compact density"
-          >
-            {density === 'comfortable' ? 'Compact' : 'Comfortable'}
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onOpenShortcuts}
-            aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts (?)"
-          >
-            ?
-          </button>
-
-          <button
-            type="button"
             className={`btn btn-sm ${live ? 'btn-live' : 'btn-secondary'}`}
             aria-pressed={live}
             onClick={onToggleLive}
@@ -156,12 +153,92 @@ export function TopBar({
             Refresh
           </button>
 
-          <div className="user-chip" aria-label="Current user">
-            <span className="user-name">{user.username}</span>
-            <span className="role-pill">{user.role}</span>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onLogout}>
-              Logout
+          <div ref={menuWrapRef} className="user-menu-wrap">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm user-menu-trigger"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="User menu"
+              onClick={() => setMenuOpen((v) => !v)}
+            >
+              <span className="user-name">{user.username}</span>
+              <span className="role-pill">{user.role}</span>
+              <span className="muted" aria-hidden="true">▾</span>
             </button>
+
+            {menuOpen ? (
+              <div className="user-menu-dropdown" role="menu" aria-label="User preferences and actions">
+                <div className="user-menu-section">
+                  <div className="section-label-caps">Theme</div>
+                  <div className="theme-menu-grid">
+                    {THEME_OPTIONS.map((opt) => {
+                      const active = theme === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className={`theme-option-btn ${active ? 'theme-option-active' : ''}`}
+                          onClick={() => onSelectTheme(opt.id)}
+                        >
+                          <span className="theme-swatch-dot" style={{ background: opt.swatch }} aria-hidden="true" />
+                          <span>{opt.label}</span>
+                          {active ? <span className="theme-check" aria-hidden="true">✓</span> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="user-menu-divider" />
+
+                <div className="user-menu-section">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-action-btn"
+                    onClick={() => {
+                      onToggleDensity();
+                    }}
+                  >
+                    <span>Density</span>
+                    <span className="muted mono small-meta">
+                      {density === 'comfortable' ? 'Comfortable' : 'Compact'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-action-btn"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenShortcuts();
+                    }}
+                  >
+                    <span>Keyboard shortcuts</span>
+                    <kbd className="kbd small-meta">?</kbd>
+                  </button>
+                </div>
+
+                <div className="user-menu-divider" />
+
+                <div className="user-menu-section">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-action-btn menu-action-danger"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onLogout();
+                    }}
+                  >
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>

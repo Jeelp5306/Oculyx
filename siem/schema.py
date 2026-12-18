@@ -67,6 +67,10 @@ def _format_utc_iso(value: datetime | str) -> str:
     return _normalize_utc(value).isoformat().replace("+00:00", "Z")
 
 
+def _utc_now(now: datetime | None = None) -> datetime:
+    return _normalize_utc(now) if now is not None else datetime.now(timezone.utc)
+
+
 def _truncate_utf8(value: str, max_bytes: int) -> tuple[str, bool]:
     encoded = value.encode("utf-8")
     if len(encoded) <= max_bytes:

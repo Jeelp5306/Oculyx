@@ -1394,7 +1394,7 @@ function ThreatMapTab({ refreshTick }: { refreshTick: number }) {
                           ? 'var(--high)'
                           : loc.is_internal
                             ? 'var(--online)'
-                            : 'var(--accent)';
+                            : 'var(--chart-terracotta)';
                     const active =
                       selectedLoc?.country === loc.country && selectedLoc?.city === loc.city;
                     return (

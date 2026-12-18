@@ -507,6 +507,18 @@ def convert_sigma_doc(
         raise UnsupportedSigmaError(f"Failed to compile Sigma rule: {exc}") from exc
 
 
+def _tenant_safe_rule_id(rule: Rule, storage: Storage) -> str:
+    """Return the rule's own ID, or a stable per-tenant ID if another owner already holds it.
+
+    Public Sigma rules share UUIDs, so several tenants routinely import the same ID.
+    """
+    owner = storage.get_rule_owner(rule.id)
+    if owner is None or owner == (rule.tenant_id, False):
+        return rule.id
+    digest = hashlib.sha256(f"{rule.tenant_id}:{rule.id}".encode("utf-8")).hexdigest()[:16]
+    return f"SIGMA-{digest}"
+
+
 def import_sigma_documents(
     docs_with_names: list[tuple[str, Any]],
     storage: Storage,
@@ -526,6 +538,7 @@ def import_sigma_documents(
         raw_id = str(doc.get("id")) if isinstance(doc, dict) and doc.get("id") else None
         try:
             rule = convert_sigma_doc(doc, tenant_id=tenant_id, default_status=default_status)
+            rule = rule.model_copy(update={"id": _tenant_safe_rule_id(rule, storage)})
             storage.upsert_rule(rule, now=now)
             imported.append(rule.model_dump(mode="json"))
         except UnsupportedSigmaError as exc:

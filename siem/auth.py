@@ -372,7 +372,8 @@ def create_auth_router(
             )
 
         user_tenant = str(user.get("tenant_id") or "default")
-        storage.reset_user_login_failures(user["username"])
+        # Failures are cleared only after MFA succeeds; resetting here would let someone who
+        # knows the password guess TOTP codes without ever reaching the lockout.
         challenge_token = secrets.token_urlsafe(32)
         storage.create_mfa_challenge(
             hash_token(challenge_token),

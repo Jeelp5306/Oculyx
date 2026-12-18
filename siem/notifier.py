@@ -15,8 +15,8 @@ import httpx
 
 from siem.cases import update_case_record
 from siem.detection import AlertStatus
-from siem.intel import decrypt_api_key, encrypt_api_key
-from siem.schema import _format_utc_iso, _normalize_utc
+from siem.intel import decrypt_api_key, encrypt_api_key, get_secret_material
+from siem.schema import _format_utc_iso, _normalize_utc, _utc_now
 from siem.storage import Storage
 
 SUPPORTED_CHANNEL_TYPES = frozenset({"webhook", "email", "slack", "telegram", "whatsapp"})
@@ -47,15 +47,10 @@ class NotificationAuthError(NotificationError):
     """Raised when Telegram callback signature or bot secret verification fails."""
 
 
-def _utc_now(now: datetime | None = None) -> datetime:
-    return _normalize_utc(now) if now is not None else datetime.now(timezone.utc)
-
-
 def _callback_hmac_key(secret: str | None = None) -> bytes:
     raw = (
         secret
-        or os.environ.get("SIEM_TELEGRAM_CALLBACK_SECRET")
-        or os.environ.get("SIEM_SECRET_KEY")
+        or get_secret_material("SIEM_TELEGRAM_CALLBACK_SECRET")
         or _FALLBACK_CALLBACK_KEY
     )
     return hashlib.sha256(raw.encode("utf-8")).digest()

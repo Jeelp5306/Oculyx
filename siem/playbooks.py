@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from siem.schema import _format_utc_iso
+from siem.schema import _format_utc_iso, _utc_now
 from siem.storage import Storage
 
 SUPPORTED_ACTIONS = frozenset(
@@ -63,10 +63,6 @@ class PlaybookValidationError(PlaybookError):
 
 class PlaybookConflictError(PlaybookError):
     """Raised on invalid run state transitions (e.g. approving non-pending or rolling back twice)."""
-
-
-def _utc_now(now: datetime | None = None) -> datetime:
-    return now if now is not None else datetime.now(timezone.utc)
 
 
 def _normalize_user_token(value: str) -> str:

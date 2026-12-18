@@ -451,10 +451,91 @@ def _normalise_windows(
     )
 
 
+def _normalise_android(
+    record: Any, device: DeviceInfo, ingest_time: datetime
+) -> NormalizedEvent:
+    """Normalise an Android SecurityLog / logcat JSON event."""
+    if not isinstance(record, dict):
+        raise NormalisationError("android.security record must be a JSON object")
+
+    if record.get("timeNanos") is not None and not isinstance(record.get("timeNanos"), bool):
+        try:
+            event_time = datetime.fromtimestamp(float(record["timeNanos"]) / 1_000_000_000.0, tz=timezone.utc)
+        except (TypeError, ValueError, OSError) as exc:
+            raise NormalisationError(f"invalid Android timeNanos: {record.get('timeNanos')}") from exc
+    else:
+        event_time = _extract_event_time(record)
+
+    raw_tag = record.get("tag") or record.get("event_code") or record.get("source")
+    tag = _sanitize_text(raw_tag)
+    if not tag:
+        raise NormalisationError("missing Android security tag")
+
+    category = Category.OTHER
+    action = Action.UNKNOWN
+    severity = Severity.LOW
+    user: str | None = None
+    process: ProcessInfo | None = None
+
+    tag_up = tag.upper()
+    if tag_up in {"TAG_KEYGUARD_DISMISS_AUTH_ATTEMPT", "210007"}:
+        category = Category.AUTHENTICATION
+        res = record.get("result") if "result" in record else record.get("success")
+        ok = res is True or str(res).strip().lower() in {"1", "true", "success"}
+        action = Action.LOGON_SUCCESS if ok else Action.LOGON_FAILED
+        severity = Severity.LOW if ok else Severity.MEDIUM
+        user = _sanitize_text(record.get("user") or record.get("actor"))
+    elif tag_up in {"TAG_APP_PROCESS_START", "210005"}:
+        category = Category.PROCESS
+        action = Action.PROCESS_STARTED
+        cmd = _sanitize_text(record.get("process") or record.get("command_line") or record.get("package"))
+        if cmd:
+            process = ProcessInfo(command_line=cmd)
+        if record.get("uid") is not None:
+            user = _sanitize_text(record.get("uid"))
+    elif tag_up in {"TAG_OS_STARTUP", "210009"}:
+        category, action = Category.SYSTEM, Action.SYSTEM_START
+    elif tag_up in {"TAG_OS_SHUTDOWN", "210010"}:
+        category, action = Category.SYSTEM, Action.SYSTEM_STOP
+    elif tag_up.startswith("TAG_CERT_") or tag_up in {"210029", "TAG_ADB_SHELL_INTERACTIVE", "210001"}:
+        category = Category.AUDIT
+        severity = Severity.MEDIUM
+
+    if isinstance(record.get("severity"), str):
+        sev_str = record["severity"].strip().lower()
+        if sev_str in {"critical", "high", "medium", "low"}:
+            severity = Severity(sev_str)
+
+    message = _sanitize_text(record.get("message") or record.get("MESSAGE")) or f"Android {tag}"
+    raw = _serialize_raw(record)
+    sec_id = record.get("id") if record.get("id") is not None else record.get("security_event_id")
+    id_key = str(sec_id).strip() if sec_id is not None and str(sec_id).strip() else raw
+    source = _sanitize_text(record.get("source")) or "android.security"
+
+    return NormalizedEvent(
+        event_id=compute_event_id(device.id, source, id_key, event_time),
+        tenant_id=device.tenant_id,
+        event_time=event_time,
+        ingest_time=ingest_time,
+        device=device,
+        source=source,
+        event_code=tag,
+        category=category,
+        action=action,
+        user=user,
+        process=process,
+        severity=severity,
+        flags=_detect_host_mismatch(record, device),
+        message=message,
+        raw=raw,
+    )
+
+
 _PARSERS = {
     "linux.journald": _normalise_journald,
     "linux.auditd": _normalise_auditd,
     "windows.eventlog": _normalise_windows,
+    "android.security": _normalise_android,
 }
 
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import { EntityLink, normalizeEntityType } from '../components/EntityLink';
 import { EventsChart } from '../components/EventsChart';
@@ -30,6 +30,12 @@ import {
   SEVERITY_LABEL,
   SEVERITY_ORDER,
 } from '../utils/format';
+import { useCountUpOnce } from '../utils/motion';
+
+function SeverityCountDisplay({ value }: { value: number }) {
+  const animated = useCountUpOnce(value, 400);
+  return <>{formatNumber(animated)}</>;
+}
 
 const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
   severity_cards: 'Events by Severity',
@@ -150,6 +156,47 @@ export function OverviewPage({
   const [customizing, setCustomizing] = useState(false);
   const [savingLayout, setSavingLayout] = useState(false);
   const [layoutMsg, setLayoutMsg] = useState<string | null>(null);
+  const [criticalPulseKey, setCriticalPulseKey] = useState(0);
+  const [newAlertIds, setNewAlertIds] = useState<Set<string>>(() => new Set());
+  const prevCritCountRef = useRef<number | null>(null);
+  const prevCritIdsRef = useRef<Set<string> | null>(null);
+  const prevAlertIdsRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (!stats) return;
+    const curCrit = stats.severity_counts.critical || 0;
+    const critAlertIds = new Set(
+      stats.latest_alerts.filter((a) => a.severity === 'critical').map((a) => a.alert_id),
+    );
+    const allAlertIds = new Set(stats.latest_alerts.map((a) => a.alert_id));
+
+    if (prevCritCountRef.current !== null && prevCritIdsRef.current !== null) {
+      let hasNewCrit = curCrit > prevCritCountRef.current;
+      if (!hasNewCrit) {
+        for (const id of critAlertIds) {
+          if (!prevCritIdsRef.current.has(id)) {
+            hasNewCrit = true;
+            break;
+          }
+        }
+      }
+      if (hasNewCrit) {
+        setCriticalPulseKey((k) => k + 1);
+      }
+    }
+
+    if (prevAlertIdsRef.current !== null) {
+      const added = new Set<string>();
+      for (const id of allAlertIds) {
+        if (!prevAlertIdsRef.current.has(id)) added.add(id);
+      }
+      setNewAlertIds(added);
+    }
+
+    prevCritCountRef.current = curCrit;
+    prevCritIdsRef.current = critAlertIds;
+    prevAlertIdsRef.current = allAlertIds;
+  }, [stats]);
 
   const loadExtra = useCallback(async () => {
     const [incRes, alertsRes, casesRes, ssRes, layoutRes, dpdpRes, certinRes] =
@@ -354,9 +401,11 @@ export function OverviewPage({
                       : '0 vs prev';
               return (
                 <button
-                  key={sev}
+                  key={sev === 'critical' ? `critical-${criticalPulseKey}` : sev}
                   type="button"
-                  className={`sev-card sev-card-${sev}`}
+                  className={`sev-card sev-card-${sev} ${
+                    sev === 'critical' && criticalPulseKey > 0 ? 'sev-card-critical-pulse' : ''
+                  }`}
                   onClick={() => onSelectSeverity(sev)}
                 >
                   <div className="sev-card-top">
@@ -368,7 +417,9 @@ export function OverviewPage({
                       {deltaText}
                     </span>
                   </div>
-                  <div className="sev-card-count">{formatNumber(cur)}</div>
+                  <div className="sev-card-count">
+                    <SeverityCountDisplay value={cur} />
+                  </div>
                 </button>
               );
             })}
@@ -477,7 +528,15 @@ export function OverviewPage({
                   </thead>
                   <tbody>
                     {stats!.latest_alerts.map((a) => (
-                      <tr key={a.alert_id} className="clickable-row" onClick={() => onOpenAlert(a.alert_id)}>
+                      <tr
+                        key={a.alert_id}
+                        className={`clickable-row ${
+                          newAlertIds.has(a.alert_id)
+                            ? `row-new ${a.severity === 'critical' ? 'row-new-critical' : ''}`
+                            : ''
+                        }`}
+                        onClick={() => onOpenAlert(a.alert_id)}
+                      >
                         <td className="mono">{a.alert_id}</td>
                         <td>
                           <SeverityBadge severity={a.severity} />

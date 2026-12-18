@@ -1,16 +1,4 @@
 services:
-  redpanda:
-    image: docker.redpanda.com/redpandadata/redpanda:v24.2.4
-    command:
-      - redpanda start
-      - --smp 1
-      - --memory 512M
-      - --overprovisioned
-      - --kafka-addr internal://0.0.0.0:9092
-      - --advertise-kafka-addr internal://redpanda:9092
-    networks:
-      - siem-internal
-
   opensearch:
     image: opensearchproject/opensearch:2.18.0
     environment:
@@ -22,19 +10,6 @@ services:
     networks:
       - siem-internal
 
-  postgres:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: siem
-      POSTGRES_USER: siem
-      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
-    secrets:
-      - pg_password
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    networks:
-      - siem-internal
-
   backend:
     build: .
     ports:
@@ -42,14 +17,14 @@ services:
       - "8000:8000"
     environment:
       - SIEM_DB_PATH=/data/siem.db
-      - SIEM_KAFKA_BROKERS=redpanda:9092
+      - SIEM_CA_DIR=/data/ca
+      # Comma-separated names/IPs agents use to reach this server; must match server_url.
+      - SIEM_AGENT_HOSTNAMES=${SIEM_AGENT_HOSTNAMES:-}
       - SIEM_OPENSEARCH_URL=http://opensearch:9200
     volumes:
       - siem-data:/data
     depends_on:
-      - redpanda
       - opensearch
-      - postgres
     networks:
       - siem-internal
 
@@ -72,9 +47,4 @@ networks:
 
 volumes:
   opensearch-data:
-  postgres-data:
   siem-data:
-
-secrets:
-  pg_password:
-    file: ./secrets/pg_password.txt

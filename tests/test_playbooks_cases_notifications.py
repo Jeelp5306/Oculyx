@@ -432,7 +432,7 @@ def test_notifications_throttling_telegram_ack_rbac_and_tenant_isolation() -> No
     admin_b = _mk_user(storage, "admin_b", UserRole.ADMIN, tenant_id="tenant-b")
 
     alert_a, inc_a = _seed_alert_and_incident(storage, tenant_id="default", now=now, alert_id="alt-a1")
-    _, inc_b = _seed_alert_and_incident(storage, tenant_id="tenant-b", now=now, alert_id="alt-b1")
+    _, inc_b = _seed_alert_and_incident(storage, tenant_id="tenant-b", rule_id="R-CUSTOM-015-B", now=now, alert_id="alt-b1")
 
     delivered: list[dict[str, Any]] = []
 

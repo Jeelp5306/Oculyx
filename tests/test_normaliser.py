@@ -411,3 +411,33 @@ def test_t06_batch_routes_malformed_records_to_dlq() -> None:
     )
     assert win_events == []
     assert len(win_dlq) == 2
+
+
+def test_android_security_events_normalise_across_tags() -> None:
+    android_dev = DeviceInfo(id="dev-and-1", hostname="pixel-01", os=DeviceOS.ANDROID)
+    batch = [
+        {
+            "id": 9001,
+            "timeNanos": 1765879200000000000,
+            "tag": "TAG_KEYGUARD_DISMISS_AUTH_ATTEMPT",
+            "result": 0,
+            "message": "Keyguard unlock failed",
+        },
+        {
+            "id": 9002,
+            "date": "2026-12-16T10:00:05Z",
+            "tag": "TAG_APP_PROCESS_START",
+            "process": "com.example.shell",
+            "uid": "10123",
+            "message": "Process started",
+        },
+        {"date": "2026-12-16T10:00:06Z"},  # missing tag -> DLQ
+    ]
+    events, dlq = normalize_batch(batch, android_dev, "android.security", ingest_time=INGEST_TIME)
+    assert len(events) == 2 and len(dlq) == 1
+    assert (events[0].action, events[0].category, events[0].severity) == (
+        Action.LOGON_FAILED, Category.AUTHENTICATION, Severity.MEDIUM
+    )
+    assert (events[1].action, events[1].process.command_line, events[1].user) == (
+        Action.PROCESS_STARTED, "com.example.shell", "10123"
+    )

@@ -14,8 +14,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from siem.agent_tls import agent_tls_mode
 from siem.detection import Alert
-from siem.schema import _format_utc_iso, _normalize_utc
+from siem.schema import _format_utc_iso, _normalize_utc, _utc_now
 from siem.storage import Storage, compute_device_status
 
 
@@ -143,10 +144,6 @@ LOG_SOURCE_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "Cloud API audit trails (AWS CloudTrail / Azure Activity / GCP Audit).",
     },
 )
-
-
-def _utc_now(now: datetime | None = None) -> datetime:
-    return _normalize_utc(now) if now is not None else datetime.now(timezone.utc)
 
 
 def _countdown(deadline_iso: str, now: datetime, *, completed: bool = False) -> tuple[int, bool]:
@@ -1384,7 +1381,8 @@ def build_system_health(
             "by_status": by_status,
         },
         "ca_mtls": {
-            "mtls_enforced": True,
+            # In proxy mode the reverse proxy does the handshake, which this server can't vouch for.
+            "mtls_enforced": agent_tls_mode() == "on",
             "ca_files_present": ca_files_present,
             "active_device_certs": active_certs,
             "expiring_soon_certs": expiring_soon,
@@ -1408,14 +1406,14 @@ def _build_onboarding_snippets(base_url: str, selected_sources: Sequence[str]) -
     sources_csv = ",".join(selected_sources) if selected_sources else "linux.journald,linux.auditd"
     return {
         "linux_enroll": (
-            f"curl -sS -X POST '{clean_url}/v1/enroll' "
+            f"curl -sS --cacert /etc/siem-agent/ca.crt -X POST '{clean_url}/v1/enroll' "
             "-H 'Content-Type: application/json' "
             "-d '{\"token\":\"<ENROLMENT_TOKEN>\",\"hostname\":\"'\"$(hostname)\"'\",\"os\":\"linux\",\"csr\":\"<CSR_PEM>\"}'"
         ),
         "linux_ship": (
             f"# Ship {sources_csv} events with mTLS client certificate\n"
             f"curl -sS -X POST '{clean_url}/v1/ingest' "
-            "--cert /etc/siem/agent.crt --key /etc/siem/agent.key --cacert /etc/siem/ca.crt "
+            "--cert /etc/siem-agent/client.crt --key /etc/siem-agent/client.key --cacert /etc/siem-agent/ca.crt "
             "-H 'X-SIEM-Source: linux.journald' -H 'Content-Type: application/json' "
             "--data-binary @/var/lib/siem/batch.json"
         ),

@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import { EntityLink } from '../components/EntityLink';
-import { SeverityBadge, SeverityIcon } from '../components/SeverityBadge';
+import { SeverityBadge } from '../components/SeverityBadge';
+import { SeverityTabs } from '../components/SeverityTabs';
 import { AlertStatusBadge, EmptyState, ErrorState, SkeletonRows } from '../components/StateBlocks';
 import { Timestamp } from '../components/Timestamp';
 import type { AlertRecord, AlertStatus, Severity } from '../types';
-import { SEVERITY_LABEL, SEVERITY_ORDER, triggerBlobDownload } from '../utils/format';
+import { triggerBlobDownload } from '../utils/format';
 import { useListNavigation } from '../utils/useListNavigation';
 
 export function AlertsPage({
@@ -30,6 +31,8 @@ export function AlertsPage({
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [newAlertIds, setNewAlertIds] = useState<Set<string>>(() => new Set());
+  const seenAlertIdsRef = useRef<Set<string> | null>(null);
 
   const loadAlerts = useCallback(async () => {
     setLoading(true);
@@ -39,6 +42,18 @@ export function AlertsPage({
         severity: severityFilter,
         status: statusFilter,
       });
+      if (seenAlertIdsRef.current === null) {
+        seenAlertIdsRef.current = new Set(data.items.map((a) => a.alert_id));
+      } else {
+        const added = new Set<string>();
+        for (const a of data.items) {
+          if (!seenAlertIdsRef.current.has(a.alert_id)) {
+            added.add(a.alert_id);
+            seenAlertIdsRef.current.add(a.alert_id);
+          }
+        }
+        setNewAlertIds(added);
+      }
       setItems(data.items);
       setCounts(data.counts);
       const total = data.counts.critical + data.counts.high + data.counts.medium + data.counts.low;
@@ -111,34 +126,12 @@ export function AlertsPage({
         </div>
       </div>
 
-      <div className="sev-tabs" role="tablist" aria-label="Filter alerts by severity">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={severityFilter === ''}
-          className={`sev-tab ${severityFilter === '' ? 'sev-tab-active' : ''}`}
-          onClick={() => setSeverityFilter('')}
-        >
-          <span>All</span>
-          <span className="tab-count">{totalAll}</span>
-        </button>
-        {SEVERITY_ORDER.map((sev) => (
-          <button
-            key={sev}
-            type="button"
-            role="tab"
-            aria-selected={severityFilter === sev}
-            className={`sev-tab ${severityFilter === sev ? 'sev-tab-active' : ''}`}
-            onClick={() => setSeverityFilter(sev)}
-          >
-            <span className={`sev-${sev} tab-sev-label`}>
-              <SeverityIcon severity={sev} size={13} />
-              <span>{SEVERITY_LABEL[sev]}</span>
-            </span>
-            <span className="tab-count">{counts[sev] ?? 0}</span>
-          </button>
-        ))}
-      </div>
+      <SeverityTabs
+        activeSeverity={severityFilter}
+        counts={counts}
+        onSelect={setSeverityFilter}
+        ariaLabel="Filter alerts by severity"
+      />
 
       <section className="panel">
         {loading && items.length === 0 ? (
@@ -185,7 +178,11 @@ export function AlertsPage({
                 {items.map((a, idx) => (
                   <tr
                     key={a.alert_id}
-                    className={`clickable-row ${idx === activeIndex ? 'row-selected' : ''}`}
+                    className={`clickable-row ${idx === activeIndex ? 'row-selected' : ''} ${
+                      newAlertIds.has(a.alert_id)
+                        ? `row-new ${a.severity === 'critical' ? 'row-new-critical' : ''}`
+                        : ''
+                    }`}
                     tabIndex={0}
                     onClick={() => onOpenAlert(a.alert_id)}
                     onKeyDown={(e) => {

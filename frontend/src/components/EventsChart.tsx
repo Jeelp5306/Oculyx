@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { TimeBucket, TimeRangeKey } from '../types';
 import { formatShortBucket, toUtcIso } from '../utils/format';
 
@@ -10,6 +10,16 @@ export function EventsChart({
   range: TimeRangeKey;
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const hasAnimatedRef = useRef(false);
+  const shouldAnimate = buckets.length > 0 && !hasAnimatedRef.current;
+
+  useEffect(() => {
+    if (buckets.length === 0 || hasAnimatedRef.current) return;
+    const t = window.setTimeout(() => {
+      hasAnimatedRef.current = true;
+    }, 550);
+    return () => window.clearTimeout(t);
+  }, [buckets.length]);
 
   if (buckets.length === 0) {
     return (
@@ -60,7 +70,7 @@ export function EventsChart({
 
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="events-svg"
+        className={`events-svg ${shouldAnimate ? 'events-svg-animate' : ''}`}
         role="img"
         aria-label="Events over time stacked by severity"
       >
@@ -69,7 +79,16 @@ export function EventsChart({
           const tickVal = Math.round(maxVal * ratio);
           return (
             <g key={ratio}>
-              <line x1={padLeft} x2={width - padRight} y1={y} y2={y} stroke="var(--border)" strokeDasharray="3 3" />
+              <line
+                x1={padLeft}
+                x2={width - padRight}
+                y1={y}
+                y2={y}
+                pathLength={1}
+                className="chart-grid-line"
+                stroke="var(--border)"
+                strokeDasharray={shouldAnimate ? undefined : '3 3'}
+              />
               <text x={padLeft - 6} y={y + 4} textAnchor="end" fontSize="10" fill="var(--muted)">
                 {tickVal}
               </text>
@@ -94,6 +113,7 @@ export function EventsChart({
           return (
             <g
               key={b.bucket}
+              className="chart-bar-group"
               onMouseEnter={() => setHoveredIdx(idx)}
               onMouseLeave={() => setHoveredIdx(null)}
             >

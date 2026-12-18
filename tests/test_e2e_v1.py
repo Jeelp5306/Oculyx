@@ -61,7 +61,7 @@ def _setup_dual_stack() -> tuple[
     clock_box = [datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)]
     storage = Storage(":memory:")
     ca = InternalCA(now=clock_box[0])
-    agent_app = create_agent_app(storage, ca, clock=lambda: clock_box[0])
+    agent_app = create_agent_app(storage, ca, clock=lambda: clock_box[0], trust_client_cert_header=True)
     dash_app = create_dashboard_app(storage, clock=lambda: clock_box[0])
 
     users: dict[str, dict[str, str]] = {}
