@@ -4,10 +4,8 @@ import { isMsspRole } from '../utils/format';
 import { Timestamp } from './Timestamp';
 
 const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; swatch: string }> = [
-  { id: 'obsidian', label: 'Obsidian', swatch: '#C9A24B' },
-  { id: 'ivory', label: 'Ivory', swatch: '#8A6A2F' },
-  { id: 'graphite', label: 'Graphite', swatch: '#D6D3CB' },
-  { id: 'espresso', label: 'Espresso', swatch: '#B8845A' },
+  { id: 'ivory', label: 'Light', swatch: '#F4F5F7' },
+  { id: 'obsidian', label: 'Dark', swatch: '#15171C' },
 ];
 
 export function TopBar({

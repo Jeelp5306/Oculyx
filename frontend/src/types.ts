@@ -21,7 +21,7 @@ export type RuleStatus = 'draft' | 'testing' | 'active' | 'disabled';
 
 export type TimeRangeKey = '1h' | '24h' | '7d';
 
-export type ThemeMode = 'obsidian' | 'ivory' | 'graphite' | 'espresso';
+export type ThemeMode = 'ivory' | 'obsidian';
 
 export type DensityMode = 'comfortable' | 'compact';
 

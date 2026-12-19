@@ -55,29 +55,13 @@ const EMPTY_LOG_FILTERS: LogFilters = {
   q: '',
 };
 
-const VALID_THEMES: ReadonlySet<ThemeMode> = new Set([
-  'obsidian',
-  'ivory',
-  'graphite',
-  'espresso',
-]);
+const VALID_THEMES: ReadonlySet<ThemeMode> = new Set(['ivory', 'obsidian']);
 
 function parseStoredTheme(raw: string | null): ThemeMode | null {
   if (!raw) return null;
   if (raw === 'dark') return 'obsidian';
   if (raw === 'light') return 'ivory';
   return VALID_THEMES.has(raw as ThemeMode) ? (raw as ThemeMode) : null;
-}
-
-function detectSystemTheme(): ThemeMode {
-  try {
-    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'ivory' : 'obsidian';
-    }
-  } catch {
-    // ignore matchMedia errors
-  }
-  return 'obsidian';
 }
 
 function readStoredTheme(username?: string): ThemeMode {
@@ -93,7 +77,8 @@ function readStoredTheme(username?: string): ThemeMode {
   } catch {
     // ignore unavailable storage
   }
-  return detectSystemTheme();
+  // Futuristic light theme is the default on first load (overrides system preference).
+  return 'ivory';
 }
 
 function readStoredDensity(): DensityMode {
